@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="title"><input id="sceneTitle" aria-label="Scene title"><button id="mapHook" class="link" title="Change where the scene plays"></button></div>
+  <div class="actions">
+    <button id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="redoBtn" title="Redo (Ctrl+Y)">Redo</button>
+    <button id="buildBtn">Build</button>
+    <button id="previewBtn" class="primary">Preview in game</button>
+  </div>
+  <div id="status" role="status"></div>
+  <button id="crashBanner" hidden></button>
+</header>
+<dialog id="hookDialog">
+  <h3>Where does this scene play?</h3>
+  <div id="triggerList"></div>
+  <label class="muted" id="hookPickLabel">Inside which cutscene, and where</label>
+  <select id="hookPick"></select>
+  <div class="row" style="margin-top:14px;justify-content:flex-end"><button id="hookCancel">Cancel</button><button id="hookOk" class="primary">Use this</button></div>
+</dialog>
+
+<main id="work">
+  <aside id="library" class="pane" data-tab="library">
+    <section><h3>Maps</h3><ul id="mapList" class="list"></ul></section>
+    <section><h3>Cast</h3><ul id="castList" class="list"></ul></section>
+    <section><h3>Shots <button id="newShot" class="small">+ New</button></h3><ul id="shotList" class="list"></ul></section>
+    <section><h3>File</h3>
+      <div class="row"><button id="exportBtn" class="small">Export</button>
+        <label class="small button">Import<input id="importFile" type="file" accept=".json" hidden></label>
+        <button id="resetBtn" class="small">Reset demo</button></div>
+    </section>
+  </aside>
+
+  <section id="center" class="pane" data-tab="stage">
+    <div class="tabs"><button data-view="stage" class="on">Stage</button><button data-view="game">Game</button>
+      <button data-view="runs">Run log <span id="runBadge" class="badge" hidden>!</span></button>
+      <span id="stageHint" class="muted"></span></div>
+    <div id="stageWrap">
+      <div id="stageTools">
+        <div class="seg"><button id="rotL" title="Rotate left 90 degrees">&#10226;</button><button id="rotR" title="Rotate right 90 degrees">&#10227;</button></div>
+        <div class="seg"><button id="isoBtn" class="on" title="Isometric view">Iso</button><button id="topBtn" title="Top-down view">Top</button></div>
+        <div class="seg"><button id="zoomOut" title="Zoom out">&minus;</button><button id="fitBtn" title="Fit the map">Fit</button><button id="zoomIn" title="Zoom in">+</button></div>
+        <details id="layers"><summary>Layers</summary><div class="menu">
+          <label><input type="checkbox" data-layer="map" checked> Map</label>
+          <label><input type="checkbox" data-layer="grid" checked> Grid</label>
+          <label><input type="checkbox" data-layer="colliders" checked> Colliders</label>
+          <label><input type="checkbox" data-layer="paths" checked> Paths</label>
+          <label><input type="checkbox" data-layer="camera" checked> Camera</label>
+          <label><input type="checkbox" data-layer="snap" checked> Snap to grid (50)</label>
+        </div></details>
+        <span id="mockTag" class="pill warn" title="The map shapes and colliders are invented placeholders until the map capture exists">mock map</span>
+      </div>
+      <svg id="stage" role="img" aria-label="Isometric map view"></svg>
+    </div>
+    <div id="gameWrap" hidden>
+      <div class="gameTools"><div class="seg"><button id="modeStill" class="on">Still frame</button><button id="modeLive">Live game</button></div>
+        <span class="muted" id="gameNote"></span></div>
+      <div id="gameView"></div>
+    </div>
+    <div id="runsWrap" hidden><div id="runList"></div></div>
+  </section>
+
+  <aside id="inspector" class="pane" data-tab="inspect">
+    <div class="tabs"><button data-insp="props" class="on">Properties</button><button data-insp="script">Script</button></div>
+    <div id="props"></div>
+    <pre id="script" hidden></pre>
+  </aside>
+</main>
+
+<footer id="timeline" class="pane" data-tab="steps">
+  <div class="tlbar">
+    <button id="prevStep" title="Previous step">&#9664;</button>
+    <button id="playBtn" title="Play">Play</button>
+    <button id="nextStep" title="Next step">&#9654;</button>
+    <span class="sep"></span>
+    <select id="addKind" aria-label="Step kind"></select>
+    <button id="addStep">Add after</button>
+    <button id="moveLeft" title="Move earlier">Earlier</button>
+    <button id="moveRight" title="Move later">Later</button>
+    <button id="delStep" class="danger">Delete</button>
+    <span id="stepInfo" class="muted"></span>
+  </div>
+  <div id="tlScroll"><div id="tlGrid"></div></div>
+</footer>
+
+<nav id="mobileTabs">
+  <button data-go="stage" class="on">Stage</button><button data-go="steps">Steps</button>
+  <button data-go="inspect">Inspect</button><button data-go="library">Library</button>
+</nav>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

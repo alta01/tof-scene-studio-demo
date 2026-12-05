@@ -1,0 +1,741 @@
+// Scene Studio mock-up. Plain JS, no build step. The scene document (docs/SPEC.md) is the only state that matters;
+// everything on screen is drawn from it. Edits go through commit(), which keeps undo history and re-checks.
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k.nodeType ? k : String(k));
+  return e;
+};
+// Static demo (GitHub Pages): no server, so GETs read pre-built JSON from api/ and checks are skipped.
+const STATIC_DEMO = !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
+async function api(path, body) {
+  if (!STATIC_DEMO) {
+    const r = await fetch("/api/" + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+    return r.json();
+  }
+  if (path === "check") return { errors: [], warnings: [], estimates: [], demo: true };
+  if (body !== undefined) return { error: "not available in the demo site" };
+  return (await fetch("api/" + path.replace(/\//g, "_") + ".json")).json();
+}
+const SVG = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs = {}) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+
+const KINDS = {
+  cut:      { label: "Camera cut",  track: "Camera", blank: () => ({ op: "cut", shot: Object.keys(S.scene.shots)[0] || "opening" }) },
+  wait:     { label: "Wait",        track: null,     blank: () => ({ op: "wait", frames: 30 }) },
+  fade:     { label: "Fade",        track: "Screen", blank: () => ({ op: "fade", dir: "out", time: 16 }) },
+  flash:    { label: "Flash",       track: "Screen", blank: () => ({ op: "flash", time: 16 }) },
+  place:    { label: "Place",       track: "who",    blank: () => ({ op: "place", who: S.scene.cast[0], x: 1200, z: -1800 }) },
+  face:     { label: "Face",        track: "who",    blank: () => ({ op: "face", who: S.scene.cast[0], toward: S.scene.cast[1] }) },
+  walk:     { label: "Walk",        track: "who",    blank: () => ({ op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 }) },
+  say:      { label: "Say",         track: "Text",   blank: () => ({ op: "say", who: S.scene.cast[0], text: "New line." }) },
+  together: { label: "Together",    track: "multi",  blank: () => ({ op: "together", steps: [
+    { op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 }, { op: "walk", who: S.scene.cast[1], x: 1500, z: -1600 }] }) },
+  restore:  { label: "Restore",     track: "multi",  blank: () => ({ op: "restore", who: [...S.scene.cast] }) },
+};
+const WINDOW = 39;   // characters per message line (window cap 40 cells, minus the quote or indent)
+
+const S = { scene: null, cat: null, maps: [], sel: 0, sub: null, undo: [], redo: [], check: null, playing: null,
+  view: "stage", insp: "props", pick: null, runs: [], mockRuns: [], gameMode: "still", crashSeen: false,
+  arm: null, drag: null, viewport: null };
+
+// ---------- model helpers ----------
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const castInfo = (name) => S.cat.cast[name] || { name, color: "#888" };
+const shotOf = (name) => S.scene.shots[name] || (S.cat.shots[name] ? { game: true, ...S.cat.shots[name] } : null);
+const cur = () => S.scene.steps[S.sel];
+const editTarget = () => { const st = cur(); return st && st.op === "together" && S.sub !== null ? st.steps[S.sub] : st; };
+
+function summary(st) {
+  const n = (w) => castInfo(w).name;
+  switch (st.op) {
+    case "cut": return "Cut to " + st.shot;
+    case "wait": return "Wait " + st.frames + "f";
+    case "fade": return "Fade " + st.dir + " (" + st.time + ")";
+    case "flash": return "Flash (" + st.time + ")";
+    case "place": return "Place " + n(st.who);
+    case "face": return n(st.who) + " faces " + (st.toward ? n(st.toward) : st.angle);
+    case "walk": return n(st.who) + " walks";
+    case "say": return n(st.who) + ": " + st.text.replace(/\|/g, " ");
+    case "together": return "Together: " + st.steps.map(summary).join(" + ");
+    case "restore": return "Restore " + st.who.map(n).join(", ");
+  }
+  return st.op;
+}
+
+// Poses and camera after step i (walks are shown at their end point).
+function simulate(upto) {
+  const pose = {};
+  for (const c of S.scene.cast) { const s = castInfo(c).start || { x: 0, z: 0 }; pose[c] = { x: s.x, z: s.z, from: null, faces: null }; }
+  let shot = "opening", screen = "normal";
+  const apply = (st, isLast) => {
+    if (st.op === "cut") shot = st.shot;
+    else if (st.op === "fade") screen = st.dir === "out" ? "black" : "normal";
+    else if (st.op === "flash") screen = "black";
+    else if (st.op === "place" && pose[st.who]) Object.assign(pose[st.who], { x: st.x, z: st.z, from: null });
+    else if (st.op === "walk" && pose[st.who]) {
+      const p = pose[st.who];
+      Object.assign(p, { from: isLast ? { x: p.x, z: p.z } : null, x: st.x, z: st.z });
+    } else if (st.op === "face" && pose[st.who]) pose[st.who].faces = st.toward || null;
+    else if (st.op === "restore") {
+      for (const w of st.who) {
+        if (pose[w]) { const s = castInfo(w).start; Object.assign(pose[w], { x: s.x, z: s.z, from: null, faces: null }); }
+      }
+    } else if (st.op === "together") st.steps.forEach((s) => apply(s, isLast));
+  };
+  S.scene.steps.slice(0, upto + 1).forEach((st, i) => {
+    for (const p of Object.values(pose)) p.from = null;
+    apply(st, i === upto);
+  });
+  return { pose, shot, screen };
+}
+
+// ---------- persistence, undo, check ----------
+function commit(mutator) {
+  S.undo.push(JSON.stringify(S.scene)); if (S.undo.length > 200) S.undo.shift();
+  S.redo = [];
+  mutator(S.scene);
+  changed();
+}
+function changed() {
+  localStorage.setItem("sceneStudio.scene", JSON.stringify(S.scene));
+  S.sel = Math.max(0, Math.min(S.sel, S.scene.steps.length - 1));
+  render();
+  scheduleCheck();
+}
+function undo() { if (!S.undo.length) return; S.redo.push(JSON.stringify(S.scene)); S.scene = JSON.parse(S.undo.pop()); changed(); }
+function redo() { if (!S.redo.length) return; S.undo.push(JSON.stringify(S.scene)); S.scene = JSON.parse(S.redo.pop()); changed(); }
+
+let checkTimer = null;
+function scheduleCheck() { clearTimeout(checkTimer); checkTimer = setTimeout(runCheck, 250); }
+async function runCheck() {
+  try {
+    S.check = await api("check", S.scene);
+  } catch (e) { S.check = { errors: [{ step: null, message: "server not reachable", fix: "start server.py" }], warnings: [] }; }
+  renderStatus(); renderTimeline(); renderProps(); renderStage();
+}
+const problemsFor = (i, sub) => (S.check ? S.check.errors : []).filter((e) => e.step && e.step[0] === i && (sub === undefined || e.step[1] === sub));
+const warningsFor = (i) => (S.check ? S.check.warnings : []).filter((w) => w.step && w.step[0] === i);
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 3500); }
+
+// ---------- rendering ----------
+function render() {
+  $("#sceneTitle").value = S.scene.title;
+  const hook = S.cat.hooks[S.scene.hook];
+  $("#mapHook").textContent = "map " + S.scene.map + " - " + (hook ? hook.label : S.scene.hook);
+  renderLibrary(); renderStage(); renderTimeline(); renderProps(); renderScript(); renderStatus();
+}
+
+function renderStatus() {
+  const st = $("#status"); st.textContent = "";
+  if (!S.check) return st.append(el("span", { class: "muted" }, "checking..."));
+  const n = S.check.errors.length, w = S.check.warnings.length;
+  if (S.check.demo) {
+    st.append(el("span", { class: "muted", title: "Checks and collider warnings run with the local server only" }, "Demo: checks off"));
+  } else if (n) {
+    const first = S.check.errors[0];
+    st.append(el("span", { class: "err" }, n + " problem" + (n > 1 ? "s" : "") + ": " + first.message));
+  } else {
+    st.append(el("span", { class: "ok" }, "Ready to build"));
+    if (w) st.append(el("span", { class: "warn" }, " - " + w + " warning" + (w > 1 ? "s" : "")));
+  }
+}
+
+function renderLibrary() {
+  const ml = $("#mapList"); ml.textContent = "";
+  for (const m of S.maps) ml.append(el("li", { class: m.map === S.scene.map ? "on" : "" }, el("span", {}, m.map), el("span", { class: "sub" }, m.title)));
+  ml.append(el("li", { class: "disabled" }, "Other maps", el("span", { class: "sub" }, "no catalogue yet")));
+  const cl = $("#castList"); cl.textContent = "";
+  for (const c of S.scene.cast) {
+    const i = castInfo(c);
+    cl.append(el("li", {}, el("span", { class: "dot", style: "background:" + i.color }), i.name,
+      el("span", { class: "sub" }, i.verified ? "verified" : "unverified")));
+  }
+  const sl = $("#shotList"); sl.textContent = "";
+  const names = [...Object.keys(S.cat.shots), ...Object.keys(S.scene.shots)];
+  for (const name of names) {
+    const sh = shotOf(name);
+    const li = el("li", { class: cur() && cur().op === "cut" && cur().shot === name ? "on" : "" }, name,
+      el("span", { class: "sub" }, sh.game ? "game shot" : "eye " + sh.eye.slice(0, 1) + ", " + sh.eye[2]));
+    sl.append(li);
+  }
+  castPlaceButtons();
+}
+
+// ---------- stage: isometric or top-down view of world (x, z), rotatable, with drag and drop ----------
+const V = { rot: 0, iso: true, zoom: 1, pan: [0, 0], layers: { map: true, grid: true, colliders: true, paths: true, camera: true, snap: true } };
+
+function bounds() {
+  const b = S.cat.bounds; let [x0, x1] = b.x, [z0, z1] = b.z;
+  const grow = (x, z) => { x0 = Math.min(x0, x - 100); x1 = Math.max(x1, x + 100); z0 = Math.min(z0, z - 100); z1 = Math.max(z1, z + 100); };
+  for (const st of S.scene.steps) for (const s of st.op === "together" ? st.steps : [st]) if ("x" in s) grow(s.x, s.z);
+  for (const sh of Object.values(S.scene.shots)) { grow(sh.eye[0], sh.eye[2]); grow(sh.look[0], sh.look[2]); }
+  return { x0, x1, z0, z1 };
+}
+
+// World (x, z) -> screen is an affine map; height (y, negative up) lifts a point on screen in iso view.
+function makeView(W, H) {
+  const r = V.rot * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+  const lin = (x, z) => {                       // u = x, v = -z (north up), rotate, then project
+    const u = x * c + z * s, v = x * s - z * c;
+    return V.iso ? [(u - v) * Math.SQRT1_2, (u + v) * Math.SQRT1_2 / 2] : [u, v];
+  };
+  const b = bounds();
+  const pts = [[b.x0, b.z0], [b.x1, b.z0], [b.x0, b.z1], [b.x1, b.z1]].map(([x, z]) => lin(x, z));
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const pad = 40, k = Math.min((W - 2 * pad) / (Math.max(...xs) - Math.min(...xs)), (H - 2 * pad) / (Math.max(...ys) - Math.min(...ys))) * V.zoom;
+  const tx = W / 2 - k * (Math.max(...xs) + Math.min(...xs)) / 2 + V.pan[0], ty = H / 2 - k * (Math.max(...ys) + Math.min(...ys)) / 2 + V.pan[1];
+  const [a, bb] = lin(1, 0), [cc, d] = lin(0, 1);
+  const M = [k * a, k * bb, k * cc, k * d, tx, ty];          // svg matrix(a b c d e f) for (x, z)
+  const lift = V.iso ? k * 0.55 : 0;
+  const P = (x, z, y = 0) => [M[0] * x + M[2] * z + M[4], M[1] * x + M[3] * z + M[5] + y * lift];
+  const det = M[0] * M[3] - M[1] * M[2];
+  const unP = (sx, sy) => { const X = sx - M[4], Y = sy - M[5]; return [(M[3] * X - M[2] * Y) / det, (-M[1] * X + M[0] * Y) / det]; };
+  return { M, P, unP, k, b };
+}
+
+function snapPt(x, z) {
+  if (!V.layers.snap) return [Math.round(x), Math.round(z)];
+  return [Math.round(x / 50) * 50, Math.round(z / 50) * 50];
+}
+
+function renderStage() {
+  const g = $("#stage"); if (!g || S.view !== "stage") return;
+  g.textContent = "";
+  const W = g.clientWidth || 800, H = g.clientHeight || 500;
+  g.setAttribute("viewBox", "0 0 " + W + " " + H);
+  const view = makeView(W, H); S.viewport = view;
+  const { M, P, b } = view;
+  const geo = S.cat.geometry || {};
+  const world = svg("g", { transform: "matrix(" + M.join(" ") + ")" });
+  g.append(world);
+  const ns = { "vector-effect": "non-scaling-stroke" };
+  const poly = (pts, attrs) => svg("polygon", { points: pts.map((p) => p.join(",")).join(" "), ...ns, ...attrs });
+
+  if (V.layers.map) {
+    if (geo.underlay) {
+      // A top-down capture: an image covering the world rectangle, z up the picture (flip it into z-down user space).
+      const u = geo.underlay;
+      const im = svg("image", { href: u.href, x: u.x0, y: -u.z1, width: u.x1 - u.x0, height: u.z1 - u.z0, transform: "scale(1,-1)", preserveAspectRatio: "none" });
+      world.append(im);
+    } else if (geo.floor) world.append(poly(geo.floor, { fill: "#20242b", stroke: "#3a404a", "stroke-width": 1 }));
+  }
+  if (V.layers.grid) {
+    for (let x = Math.ceil(b.x0 / 100) * 100; x <= b.x1; x += 100) world.append(svg("line", { x1: x, y1: b.z0, x2: x, y2: b.z1, stroke: x % 500 ? "#262a31" : "#353b45", ...ns }));
+    for (let z = Math.ceil(b.z0 / 100) * 100; z <= b.z1; z += 100) world.append(svg("line", { x1: b.x0, y1: z, x2: b.x1, y2: z, stroke: z % 500 ? "#262a31" : "#353b45", ...ns }));
+  }
+  // Labels and everything upright are drawn in screen space so text never skews.
+  const label = (x, y, text, attrs = {}) => { const t = svg("text", { x, y, fill: "#d7dae0", "font-size": 12, ...attrs }); t.textContent = text; g.append(t); return t; };
+  if (V.layers.grid) {
+    for (let x = Math.ceil(b.x0 / 500) * 500; x <= b.x1; x += 500) { const [sx, sy] = P(x, b.z0); label(sx, sy + 14, "x " + x, { fill: "#5d636d", "font-size": 10, "text-anchor": "middle" }); }
+    for (let z = Math.ceil(b.z0 / 500) * 500; z <= b.z1; z += 500) { const [sx, sy] = P(b.x0, z); label(sx - 4, sy, "z " + z, { fill: "#5d636d", "font-size": 10, "text-anchor": "end" }); }
+  }
+  // Colliders: footprint plus raised outline in iso, so their height reads.
+  const hitBy = new Set((S.check ? S.check.warnings : []).filter((w) => w.collider).map((w) => w.collider));
+  if (V.layers.colliders) for (const c of geo.colliders || []) {
+    const hot = hitBy.has(c.name);
+    const base = c.poly.map(([x, z]) => P(x, z)), top = c.poly.map(([x, z]) => P(x, z, -(c.height || 0)));
+    const col = hot ? "#e5534b" : "#c6773a";
+    if (V.iso) for (let i = 0; i < base.length; i++) {
+      const j = (i + 1) % base.length;
+      g.append(svg("polygon", { points: [base[i], base[j], top[j], top[i]].map((p) => p.join(",")).join(" "), fill: col, "fill-opacity": .12, stroke: col, "stroke-opacity": .5 }));
+    }
+    g.append(svg("polygon", { points: (V.iso ? top : base).map((p) => p.join(",")).join(" "), fill: col, "fill-opacity": hot ? .45 : .25, stroke: col }));
+    const cx = top.reduce((s, p) => s + p[0], 0) / top.length, cy = Math.min(...top.map((p) => p[1]));
+    label(cx, cy - 4, c.name, { fill: col, "font-size": 10, "text-anchor": "middle" });
+  }
+
+  const sim = simulate(S.sel);
+  const dragging = S.drag && S.drag.moved ? S.drag : null;
+  // Paths of the selected step (walks), red when they run into a collider.
+  const badWho = new Set((S.check ? S.check.warnings : []).filter((w) => w.collider && w.step && w.step[0] === S.sel).map((w) => w.who));
+  if (V.layers.paths) for (const [name, p] of Object.entries(sim.pose)) if (p.from) {
+    const info = castInfo(name), [fx, fy] = P(p.from.x, p.from.z);
+    const end = dragging && dragging.kind === "actor" && dragging.who === name ? dragging : p;
+    const [x, y] = P(end.x, end.z);
+    g.append(svg("line", { x1: fx, y1: fy, x2: x, y2: y, stroke: badWho.has(name) ? "#e5534b" : info.color, "stroke-width": 2.5, "stroke-dasharray": "7 5" }));
+    g.append(svg("circle", { cx: fx, cy: fy, r: 4, fill: "none", stroke: info.color }));
+  }
+  // Camera: eye raised to its height with a stem, line to the look-at point.
+  const sh = shotOf(sim.shot);
+  if (V.layers.camera) {
+    if (sh && !sh.game) {
+      const eye = dragging && dragging.kind === "eye" ? [dragging.x, sh.eye[1], dragging.z] : sh.eye;
+      const look = dragging && dragging.kind === "look" ? [dragging.x, sh.look[1], dragging.z] : sh.look;
+      const [eg, egy] = P(eye[0], eye[2]), [ex, ey] = P(eye[0], eye[2], eye[1]);
+      const [lx, ly] = P(look[0], look[2], look[1]), [lg, lgy] = P(look[0], look[2]);
+      g.append(svg("line", { x1: eg, y1: egy, x2: ex, y2: ey, stroke: "#7aa2f7", "stroke-opacity": .5 }));
+      g.append(svg("line", { x1: lg, y1: lgy, x2: lx, y2: ly, stroke: "#7aa2f7", "stroke-opacity": .3 }));
+      g.append(svg("line", { x1: ex, y1: ey, x2: lx, y2: ly, stroke: "#7aa2f7", "stroke-width": 1.5, "stroke-dasharray": "2 3" }));
+      const editable = !!S.scene.shots[sim.shot];
+      const eyeEl = svg("rect", { x: ex - 8, y: ey - 6, width: 16, height: 12, rx: 2, fill: "#7aa2f7", class: editable ? "drag" : "" });
+      const lookEl = svg("circle", { cx: lx, cy: ly, r: 6, fill: "#15171b", stroke: "#7aa2f7", "stroke-width": 2, class: editable ? "drag" : "" });
+      if (editable) { eyeEl.dataset.drag = "eye"; lookEl.dataset.drag = "look"; }
+      g.append(eyeEl, lookEl);
+      label(ex + 12, ey - 8, "camera: " + sim.shot, { fill: "#7aa2f7", "font-size": 11 });
+    } else label(12, H - 12, "camera: " + sim.shot + " (game shot; position not in the catalogue yet)", { fill: "#7aa2f7", "font-size": 11 });
+  }
+  // Actors, sorted back to front by screen y, as upright markers with a ground shadow.
+  const actors = Object.entries(sim.pose).map(([name, p]) => {
+    const at = dragging && dragging.kind === "actor" && dragging.who === name ? dragging : p;
+    return [name, at, P(at.x, at.z)];
+  }).sort((a, b2) => a[2][1] - b2[2][1]);
+  for (const [name, p, [x, y]] of actors) {
+    const info = castInfo(name);
+    if (p.faces && sim.pose[p.faces]) {
+      const [tx, ty] = P(sim.pose[p.faces].x, sim.pose[p.faces].z), d = Math.hypot(tx - x, ty - y) || 1;
+      g.append(svg("line", { x1: x, y1: y, x2: x + (tx - x) / d * 24, y2: y + (ty - y) / d * 24, stroke: info.color, "stroke-width": 3 }));
+    }
+    g.append(svg("ellipse", { cx: x, cy: y, rx: 11, ry: V.iso ? 5.5 : 11, fill: "#000", "fill-opacity": .45 }));
+    const body = svg("g", { class: "drag" }); body.dataset.drag = "actor:" + name;
+    const h = V.iso ? 26 : 0;
+    if (h) body.append(svg("rect", { x: x - 5, y: y - h, width: 10, height: h, rx: 5, fill: info.color, "fill-opacity": .85 }));
+    body.append(svg("circle", { cx: x, cy: y - h, r: 9, fill: info.color, stroke: "#0d1117", "stroke-width": 2 }));
+    g.append(body);
+    label(x + 13, y - h + 4, info.name);
+  }
+  if (sim.screen === "black") label(W - 12, 20, "screen: black", { fill: "#8b919b", "font-size": 11, "text-anchor": "end" });
+  // compass
+  const [n0x, n0y] = P(b.x0, b.z0), [n1x, n1y] = P(b.x0, b.z0 + 300), dl = Math.hypot(n1x - n0x, n1y - n0y) || 1;
+  const cxp = W - 34, cyp = H - 34;
+  g.append(svg("circle", { cx: cxp, cy: cyp, r: 18, fill: "#1d2026", stroke: "#2e333b" }));
+  g.append(svg("line", { x1: cxp, y1: cyp, x2: cxp + (n1x - n0x) / dl * 14, y2: cyp + (n1y - n0y) / dl * 14, stroke: "#d7dae0", "stroke-width": 2 }));
+  label(cxp + (n1x - n0x) / dl * 24, cyp + (n1y - n0y) / dl * 24 + 4, "+z", { "font-size": 10, "text-anchor": "middle", fill: "#8b919b" });
+
+  $("#mockTag").hidden = !(geo.mock);
+  const tgt = editTarget();
+  $("#stageHint").textContent = S.arm ? "Tap the stage to place " + castInfo(S.arm).name
+    : tgt && ("x" in tgt) ? "Drag " + castInfo(tgt.who).name + " or tap the stage to set the point"
+    : tgt && tgt.op === "cut" && S.scene.shots[tgt.shot] ? "Drag the camera or its look-at point" : "Drag an actor to add a walk";
+}
+
+// Pointer handling: drag markers, pan the background, tap to set a point, wheel to zoom.
+function stagePointer() {
+  const g = $("#stage");
+  const toLocal = (ev) => { const r = g.getBoundingClientRect(), vb = g.viewBox.baseVal;
+    return [(ev.clientX - r.left) * vb.width / r.width, (ev.clientY - r.top) * vb.height / r.height]; };
+  g.addEventListener("pointerdown", (ev) => {
+    const hit = ev.target.closest("[data-drag]");
+    const [sx, sy] = toLocal(ev);
+    S.drag = { kind: null, start: [sx, sy], pan0: [...V.pan], moved: false, target: hit ? hit.dataset.drag : null };
+    if (hit) { const d = hit.dataset.drag; S.drag.kind = d.startsWith("actor:") ? "actor" : d; S.drag.who = d.startsWith("actor:") ? d.slice(6) : null; }
+    try { g.setPointerCapture(ev.pointerId); } catch (e) { /* synthetic events in the dev harness */ }
+  });
+  g.addEventListener("pointermove", (ev) => {
+    if (!S.drag) return;
+    const [sx, sy] = toLocal(ev);
+    if (!S.drag.moved && Math.hypot(sx - S.drag.start[0], sy - S.drag.start[1]) < 5) return;
+    S.drag.moved = true;
+    if (!S.drag.kind) { V.pan = [S.drag.pan0[0] + sx - S.drag.start[0], S.drag.pan0[1] + sy - S.drag.start[1]]; g.classList.add("panning"); }
+    else { const [x, z] = snapPt(...S.viewport.unP(sx, sy)); S.drag.x = x; S.drag.z = z; }
+    renderStage();
+  });
+  g.addEventListener("pointerup", (ev) => {
+    const d = S.drag; S.drag = null; g.classList.remove("panning");
+    if (!d) return;
+    const [sx, sy] = toLocal(ev);
+    const [x, z] = snapPt(...S.viewport.unP(sx, sy));
+    if (!d.moved) { if (!d.kind) tapAt(x, z); return renderStage(); }
+    if (d.kind === "actor") dropActor(d.who, d.x, d.z);
+    else if (d.kind === "eye" || d.kind === "look") {
+      const name = simulate(S.sel).shot;
+      commit((sc) => { const p = sc.shots[name][d.kind]; p[0] = d.x; p[2] = d.z; });
+    } else renderStage();
+  });
+  g.addEventListener("wheel", (ev) => { ev.preventDefault(); V.zoom = Math.max(.3, Math.min(6, V.zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15))); renderStage(); }, { passive: false });
+  // Drag a cast member from the library onto the stage: adds a Place step there.
+  g.addEventListener("dragover", (ev) => ev.preventDefault());
+  g.addEventListener("drop", (ev) => {
+    ev.preventDefault(); const who = ev.dataTransfer.getData("text/actor"); if (!who) return;
+    const [x, z] = snapPt(...S.viewport.unP(...toLocal(ev))); insertPlace(who, x, z);
+  });
+}
+function tapAt(x, z) {
+  if (S.arm) { const who = S.arm; S.arm = null; $("#stage").classList.remove("arming"); return insertPlace(who, x, z); }
+  const t = editTarget(); if (!t) return;
+  if ("x" in t) commit(() => { t.x = x; t.z = z; });
+}
+function dropActor(who, x, z) {
+  const t = editTarget();
+  if (t && (t.op === "walk" || t.op === "place") && t.who === who) return commit(() => { t.x = x; t.z = z; });
+  commit((sc) => sc.steps.splice(S.sel + 1, 0, { op: "walk", who, x, z }));
+  select(S.sel + 1); toast("Added step " + (S.sel + 1) + ": " + castInfo(who).name + " walks there.");
+}
+function insertPlace(who, x, z) {
+  if (!S.scene.cast.includes(who)) return toast(castInfo(who).name + " is not in this scene's cast.");
+  commit((sc) => sc.steps.splice(S.sel + 1, 0, { op: "place", who, x, z }));
+  select(S.sel + 1); toast("Added step " + (S.sel + 1) + ": place " + castInfo(who).name + ".");
+}
+
+function trackRows() { return ["Camera", "Screen", "Text", ...S.scene.cast]; }
+function tracksOf(st) {
+  const k = KINDS[st.op];
+  if (!k) return [];
+  if (k.track === "who") return [st.who];
+  if (st.op === "together") return st.steps.map((s) => s.who);
+  if (st.op === "restore") return st.who;
+  if (st.op === "say") return ["Text", st.who];
+  return k.track ? [k.track] : [];
+}
+
+function renderTimeline() {
+  const grid = $("#tlGrid"); grid.textContent = "";
+  const narrow = matchMedia("(max-width: 900px)").matches;
+  grid.classList.toggle("cards", narrow);
+  const steps = S.scene.steps;
+  if (narrow) {
+    steps.forEach((st, i) => {
+      const bad = problemsFor(i).length;
+      grid.append(el("div", { class: "card" + (i === S.sel ? " sel" : "") + (bad ? " bad" : "") + (crashRun() && crashRun().step[0] === i ? " crashed" : ""), onclick: () => select(i) },
+        el("div", {}, (i + 1) + ". " + summary(st)), el("div", { class: "meta" }, KINDS[st.op].label + " - " + estText(i))));
+    });
+  } else {
+    const rows = trackRows();
+    const widths = steps.map((st, i) => { const e = est(i); return e === null ? 130 : Math.max(70, Math.min(220, 40 + e * 2)); });
+    grid.style.gridTemplateColumns = "90px " + widths.map((w) => w + "px").join(" ");
+    grid.append(el("div", { class: "tlhead" }, "step"));
+    const crashed = crashRun() ? crashRun().step[0] : -1;
+    steps.forEach((st, i) => grid.append(el("div", { class: "tlcol" + (i === S.sel ? " sel cur" : "") + (i === crashed ? " crashed" : ""), onclick: () => select(i), title: estText(i) },
+      (i + 1) + " " + KINDS[st.op].label)));
+    for (const r of rows) {
+      const isCast = S.scene.cast.includes(r);
+      grid.append(el("div", { class: "tlhead" }, isCast ? el("span", { class: "dot", style: "background:" + castInfo(r).color }) : null, isCast ? castInfo(r).name : r));
+      steps.forEach((st, i) => {
+        const hit = tracksOf(st).includes(r);
+        const sub = st.op === "together" ? st.steps.findIndex((s) => s.who === r) : -1;
+        const bad = hit && (sub >= 0 ? problemsFor(i, sub).length : problemsFor(i).length);
+        const label = !hit ? "" : sub >= 0 ? summary(st.steps[sub]) : (st.op === "say" && r === "Text") ? st.text.replace(/\|/g, " ") : summary(st);
+        const color = isCast ? castInfo(r).color : r === "Camera" ? "#7aa2f7" : r === "Screen" ? "#8b919b" : "#b48ead";
+        grid.append(el("div", {
+          class: "tlcell" + (hit ? " fill" : "") + (i === S.sel && (S.sub === null || sub === S.sub || sub < 0) ? " sel" : "") + (bad ? " bad" : ""),
+          style: hit ? "border-left: 3px solid " + color : "", title: label,
+          onclick: () => select(i, sub >= 0 ? sub : null) }, label));
+      });
+    }
+  }
+  $("#stepInfo").textContent = steps.length ? "step " + (S.sel + 1) + " of " + steps.length : "no steps";
+  const selCol = grid.querySelector(".tlcol.sel, .card.sel"); if (selCol) selCol.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+const est = (i) => (S.check && S.check.estimates ? S.check.estimates[i] : null);
+function estText(i) {
+  const st = S.scene.steps[i], e = est(i);
+  if (st.op === "walk" || st.op === "together") return "until arrived";
+  if (st.op === "say") return "until the player confirms";
+  if (e === null || e === undefined) return "";
+  return e === 1 ? "instant" : "about " + e + " frames (estimate)";
+}
+
+function field(label, input, help) { return [el("label", {}, label), input, help ? el("div", { class: "help" }, help) : null]; }
+function num(v, on, attrs = {}) { return el("input", { type: "number", value: v, ...attrs, onchange: (e) => on(parseInt(e.target.value, 10)) }); }
+function pick(v, options, on) {
+  const s = el("select", { onchange: (e) => on(e.target.value) });
+  for (const [val, lab] of options) { const o = el("option", { value: val }, lab); if (val === v) o.selected = true; s.append(o); }
+  return s;
+}
+const castOptions = () => S.scene.cast.map((c) => [c, castInfo(c).name]);
+
+function renderProps() {
+  const box = $("#props"); box.textContent = "";
+  const st = cur();
+  if (!st) return box.append(el("p", { class: "muted" }, "No steps yet. Add one from the timeline."));
+  const t = editTarget();
+  const set = (k, v) => commit(() => { t[k] = v; });
+  box.append(el("div", { class: "kind" }, (S.sel + 1) + ". " + KINDS[st.op].label + (t !== st ? " > " + KINDS[t.op].label : "")));
+  const add = (...xs) => box.append(...xs.flat().filter(Boolean));
+  switch (t.op) {
+    case "cut": {
+      const names = [...Object.keys(S.cat.shots), ...Object.keys(S.scene.shots)];
+      add(field("Shot", pick(t.shot, names.map((n) => [n, n]), (v) => set("shot", v))));
+      const sh = S.scene.shots[t.shot];
+      if (sh) {
+        const setv = (which, i, v) => commit((sc) => { sc.shots[t.shot][which][i] = v; });
+        add(field("Camera position (eye) x, height, z", el("div", { class: "pair", style: "grid-template-columns:1fr 1fr 1fr" },
+          num(sh.eye[0], (v) => setv("eye", 0, v)), num(sh.eye[1], (v) => setv("eye", 1, v)), num(sh.eye[2], (v) => setv("eye", 2, v)))));
+        add(field("Looks at x, height, z", el("div", { class: "pair", style: "grid-template-columns:1fr 1fr 1fr" },
+          num(sh.look[0], (v) => setv("look", 0, v)), num(sh.look[1], (v) => setv("look", 1, v)), num(sh.look[2], (v) => setv("look", 2, v)))));
+        add(field("Stage click sets", pick(S.pick || "eye", [["eye", "camera position"], ["look", "look-at point"]], (v) => { S.pick = v; renderStage(); })));
+        add(el("div", { class: "help" }, "Height is negative upward (game units). A cut is instant; camera moves are not supported yet."));
+      } else add(el("div", { class: "help" }, "A shot from the game's own script. Its position is not in the catalogue yet."));
+      break;
+    }
+    case "wait": add(field("Frames", num(t.frames, (v) => set("frames", v), { min: 1 }), "Unit not checked yet (video frames or 30 Hz ticks).")); break;
+    case "fade": add(field("Direction", pick(t.dir, [["out", "to black"], ["in", "from black"]], (v) => set("dir", v))),
+      field("Time", num(t.time, (v) => set("time", v), { min: 1, max: 255 }), "The game uses 10 and 16. Unit not checked.")); break;
+    case "flash": add(field("Time", num(t.time, (v) => set("time", v), { min: 1, max: 255 }), "White flash, then the screen stays black: follow with a fade in.")); break;
+    case "place": case "walk":
+      add(field("Who", pick(t.who, castOptions(), (v) => set("who", v))),
+        field("Point (x, z)", el("div", { class: "pair" }, num(t.x, (v) => set("x", v)), num(t.z, (v) => set("z", v))), "Or click the stage."));
+      if (t.op === "walk") add(el("div", { class: "help" }, "The step lasts until they arrive. Speed and collision are not checked yet."));
+      break;
+    case "face": {
+      const mode = "toward" in t ? "toward" : "angle";
+      add(field("Who", pick(t.who, castOptions(), (v) => set("who", v))),
+        field("Face", pick(mode, [["toward", "another actor"], ["angle", "an angle"]], (v) => commit(() => {
+          if (v === "toward") { delete t.angle; t.toward = S.scene.cast.find((c) => c !== t.who); } else { delete t.toward; t.angle = 0; } }))));
+      if (mode === "toward") add(field("Toward", pick(t.toward, castOptions(), (v) => set("toward", v))));
+      else add(field("Angle (0-4095)", num(t.angle, (v) => set("angle", v), { min: 0, max: 4095 }), "4096 is a full turn."));
+      break;
+    }
+    case "say": {
+      add(field("Speaker", pick(t.who, castOptions(), (v) => set("who", v))));
+      const ta = el("textarea", { oninput: (e) => { ruler.textContent = rulerText(e.target.value.replace(/\n/g, "|")); },
+        onchange: (e) => set("text", e.target.value.replace(/\n/g, "|")) });
+      ta.value = t.text.replace(/\|/g, "\n");
+      const ruler = el("div", { class: "ruler" }, rulerText(t.text));
+      add(field("Line (Enter = new line)", ta), ruler,
+        el("div", { class: "help" }, "The speaker's name, quote marks and page breaks are added for you."));
+      break;
+    }
+    case "together":
+      add(el("div", { class: "help" }, "These run at the same time; the scene waits for all of them."));
+      t.steps.forEach((s, j) => add(el("button", { class: "small", style: "display:block;margin-top:6px;width:100%;text-align:left",
+        onclick: () => select(S.sel, j) }, (j + 1) + ". " + summary(s))));
+      add(el("div", { class: "row", style: "margin-top:8px" },
+        el("button", { class: "small", onclick: () => commit(() => t.steps.push({ op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 })) }, "+ walk"),
+        el("button", { class: "small", onclick: () => commit(() => t.steps.push({ op: "face", who: S.scene.cast[0], toward: S.scene.cast[1] })) }, "+ face")));
+      break;
+    case "restore":
+      add(el("div", { class: "help" }, "Puts actors back where and how the hook found them, so the original story carries on."));
+      for (const c of S.scene.cast) {
+        const cb = el("input", { type: "checkbox", style: "width:auto", onchange: (e) => commit(() => {
+          t.who = e.target.checked ? [...new Set([...t.who, c])] : t.who.filter((w) => w !== c); }) });
+        cb.checked = t.who.includes(c);
+        add(el("label", { style: "display:flex;gap:8px;align-items:center;color:var(--text)" }, cb, castInfo(c).name));
+      }
+      break;
+  }
+  if (t !== st) add(el("button", { class: "small", style: "margin-top:12px", onclick: () => select(S.sel, null) }, "Back to the whole step"),
+    el("button", { class: "small danger", style: "margin:12px 0 0 6px", onclick: () => commit(() => { st.steps.splice(S.sub, 1); S.sub = null; }) }, "Remove from together"));
+  for (const e of problemsFor(S.sel, t !== st ? S.sub : undefined)) add(el("div", { class: "problem" }, e.message + " - " + e.fix));
+  for (const w of warningsFor(S.sel)) add(el("div", { class: "warning" }, w.message + (w.fix ? " - " + w.fix : "")));
+}
+function rulerText(text) {
+  return text.split("|").map((l, i) => {
+    const n = l.length, over = n > WINDOW;
+    return "line " + (i + 1) + ": " + "#".repeat(Math.min(n, WINDOW) >> 1).padEnd(WINDOW >> 1, ".") + " " + n + "/" + WINDOW + (over ? "  too long" : "");
+  }).join("\n");
+}
+
+// The same scene as the planned .scene text (docs/SPEC.md); read-only here.
+function sceneText() {
+  const sc = S.scene, L = [];
+  L.push('scene "' + sc.title + '"', "map " + sc.map.replace(/^0x/, ""), "hook " + sc.hook, "");
+  for (const c of sc.cast) L.push("cast " + c.padEnd(8) + castInfo(c).name);
+  L.push("");
+  for (const [n, s] of Object.entries(sc.shots)) L.push("shot " + n.padEnd(10) + "eye " + s.eye.join(" ") + "  look " + s.look.join(" "));
+  L.push("", "steps");
+  const line = (st, ind) => {
+    switch (st.op) {
+      case "cut": return ind + "cut " + st.shot;
+      case "wait": return ind + "wait " + st.frames;
+      case "fade": return ind + "fade " + st.dir + " " + st.time;
+      case "flash": return ind + "flash " + st.time;
+      case "place": return ind + "place " + st.who + " " + st.x + " " + st.z;
+      case "walk": return ind + "walk " + st.who + " to " + st.x + " " + st.z;
+      case "face": return ind + "face " + st.who + " " + (st.toward || st.angle);
+      case "say": return ind + "say " + st.who + ' "' + st.text + '"';
+      case "restore": return ind + "restore " + st.who.join(" ");
+      case "together": return [ind + "together", ...st.steps.map((s) => line(s, ind + "  ")), ind + "end"].join("\n");
+    }
+  };
+  for (const st of sc.steps) L.push(line(st, "  "));
+  L.push("end");
+  return L.join("\n");
+}
+function renderScript() { $("#script").textContent = sceneText(); }
+
+// ---------- game view (still frame or live), run log with crash capture, scene type ----------
+function renderGame() {
+  const v = $("#gameView"); v.textContent = "";
+  const st = cur();
+  if (S.gameMode === "still") {
+    $("#gameNote").textContent = "One game frame at the end of the selected step, rendered by r3 from the hook save state.";
+    v.append(el("div", { class: "screen" }, el("div", {},
+      el("div", { style: "font-size:15px;color:var(--text)" }, "Frame after step " + (S.sel + 1) + (st ? ": " + summary(st) : "")),
+      el("div", { style: "margin-top:8px" }, "Not connected: needs the tof-re scene compiler and hook save states (S3-S4)."),
+      el("div", { style: "margin-top:12px" }, el("button", { onclick: () => toast("Render frame: not built yet") }, "Render this frame"))),
+      el("div", { class: "cap" }, "map " + S.scene.map + " - hook " + S.scene.hook)));
+  } else {
+    $("#gameNote").textContent = "The game running from the hook in an r3 window, streamed here. Crashes stop it and open the run log.";
+    v.append(el("div", { class: "screen" }, el("div", {},
+      el("div", { style: "font-size:15px;color:var(--text)" }, "Live game"),
+      el("div", { style: "margin-top:8px" }, "Not connected: needs r3 started with the scene (S4) and a frame stream."),
+      el("div", { style: "margin-top:12px" }, el("button", { class: "primary", onclick: () => toast("Play live: not built yet") }, "Play from the hook"))),
+      el("div", { class: "cap" }, "Controls in the window: F5 replays the scene, F12 marks a moment")));
+  }
+}
+
+function renderRuns() {
+  const box = $("#runList"); box.textContent = "";
+  box.append(el("div", { class: "row" }, el("span", { class: "muted", style: "flex:1" },
+    "Every preview run is listed here. If the game aborts, crashes or hangs, the run stops and its record opens here."),
+  el("button", { class: "small", onclick: () => { S.runs = S.mockRuns; S.crashSeen = false; renderCrash(); renderRuns(); } }, "Load sample runs (mock)")));
+  if (!S.runs.length) return box.append(el("p", { class: "muted" }, "No runs yet."));
+  for (const r of S.runs) {
+    if (r.result !== "crash") {
+      box.append(el("div", { class: "run" }, el("h4", {}, "Run " + r.id + ": played to the end"),
+        el("div", { class: "kv" }, el("span", {}, "frames"), el("span", {}, r.frames), el("span", {}, "note"), el("span", {}, r.note))));
+      continue;
+    }
+    const stepName = r.step ? (r.step[0] + 1) + (r.step.length > 1 ? "." + (r.step[1] + 1) : "") : "?";
+    const top = S.scene.steps[r.step[0]];
+    box.append(el("div", { class: "run crash" },
+      el("h4", {}, "Run " + r.id + ": the game stopped (" + r.kind + ") during step " + stepName + (top ? ", " + summary(top) : "")),
+      el("div", { class: "kv" },
+        el("span", {}, "kind"), el("span", {}, r.kind + " (" + ({ ABORT: "the runtime refused something", EXCEPTION: "a crash", HANG: "no frame for 10 s" }[r.kind] || "") + ")"),
+        el("span", {}, "video frame"), el("span", {}, r.frame),
+        el("span", {}, "scene step"), el("span", {}, stepName + " (from the step markers)"),
+        el("span", {}, "function"), el("span", {}, r.function),
+        el("span", {}, "reason"), el("span", {}, r.reason),
+        el("span", {}, "saved"), el("span", {}, r.files.join(", "))),
+      el("pre", {}, r.tail.join("\n")),
+      el("div", { class: "row" },
+        el("button", { class: "small", onclick: () => { setView("stage"); select(r.step[0], r.step.length > 1 ? r.step[1] : null); } }, "Go to the step"),
+        el("button", { class: "small", onclick: () => toast("Open frame: not built yet") }, "Show the last frame"),
+        el("button", { class: "small", onclick: () => { navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(r, null, 2)); toast("Report copied"); } }, "Copy report"),
+        el("button", { class: "small", onclick: () => toast("Re-run to the step before: not built yet") }, "Re-run up to the step before"))));
+  }
+}
+
+function crashRun() { return S.runs.find((r) => r.result === "crash"); }
+function renderCrash() {
+  const r = crashRun(), b = $("#crashBanner");
+  b.hidden = !r || S.crashSeen; $("#runBadge").hidden = !r;
+  if (r) b.textContent = "Game " + (r.kind === "HANG" ? "hung" : "crashed") + " at step " + (r.step[0] + 1) + " - open the log";
+  renderTimeline();
+}
+
+function setView(v) {
+  S.view = v;
+  document.querySelectorAll("#center .tabs button[data-view]").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
+  $("#stageWrap").hidden = v !== "stage"; $("#gameWrap").hidden = v !== "game"; $("#runsWrap").hidden = v !== "runs";
+  if (v === "stage") renderStage(); else if (v === "game") renderGame(); else { S.crashSeen = true; renderCrash(); renderRuns(); }
+}
+
+function openHookDialog() {
+  const d = $("#hookDialog"), list = $("#triggerList"); list.textContent = "";
+  for (const t of S.cat.triggers) {
+    const r = el("input", { type: "radio", name: "trig", value: t.kind, style: "width:auto;margin-top:3px" });
+    if (!t.available) r.disabled = true;
+    if (t.kind === (S.cat.hooks[S.scene.hook] || {}).kind) r.checked = true;
+    list.append(el("label", { class: t.available ? "" : "off" }, r,
+      el("span", {}, t.label, t.available ? null : el("span", { class: "needs" }, "Planned: " + t.needs))));
+  }
+  const pick = $("#hookPick"); pick.textContent = "";
+  for (const [k, h] of Object.entries(S.cat.hooks)) { const o = el("option", { value: k }, h.label); if (k === S.scene.hook) o.selected = true; pick.append(o); }
+  d.showModal();
+}
+
+function castPlaceButtons() {
+  document.querySelectorAll("#castList li").forEach((li, i) => {
+    const who = S.scene.cast[i]; if (!who) return;
+    li.draggable = true;
+    li.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/actor", who));
+    li.title = "Drag onto the stage, or press Place and tap the stage";
+    li.append(el("button", { class: "small castbtn", onclick: () => { S.arm = who; setView("stage"); $("#stage").classList.add("arming"); renderStage();
+      if (document.body.dataset.tab !== "stage" && matchMedia("(max-width: 900px)").matches) setMobileTab("stage"); } }, "Place"));
+  });
+}
+
+// ---------- actions ----------
+function select(i, sub = null) { S.sel = i; S.sub = sub; renderLibrary(); renderStage(); renderTimeline(); renderProps(); }
+function addStep() {
+  const kind = $("#addKind").value;
+  commit((sc) => { sc.steps.splice(S.sel + 1, 0, KINDS[kind].blank()); });
+  select(Math.min(S.sel + 1, S.scene.steps.length - 1));
+}
+function move(d) {
+  const j = S.sel + d; if (j < 0 || j >= S.scene.steps.length) return;
+  commit((sc) => { const [x] = sc.steps.splice(S.sel, 1); sc.steps.splice(j, 0, x); });
+  select(j);
+}
+function del() { if (!S.scene.steps.length) return; commit((sc) => sc.steps.splice(S.sel, 1)); select(Math.min(S.sel, S.scene.steps.length - 1)); }
+function play() {
+  if (S.playing) { clearInterval(S.playing); S.playing = null; $("#playBtn").textContent = "Play"; return; }
+  $("#playBtn").textContent = "Stop"; select(0);
+  S.playing = setInterval(() => { if (S.sel >= S.scene.steps.length - 1) return play(); select(S.sel + 1); }, 900);
+}
+function newShot() {
+  let n = 1; while (S.scene.shots["shot" + n]) n++;
+  const name = "shot" + n;
+  commit((sc) => { sc.shots[name] = { eye: [1300, -700, -1600], look: [1200, -800, -2200] };
+    sc.steps.splice(S.sel + 1, 0, { op: "cut", shot: name }); });
+  select(S.sel + 1); toast("New shot " + name + ": click the stage to place the camera, then switch to the look-at point.");
+}
+function exportScene() {
+  const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(S.scene, null, 2)], { type: "application/json" })),
+    download: (S.scene.title || "scene").replace(/[^\w-]+/g, "_") + ".scene.json" });
+  a.click();
+}
+async function importScene(file) {
+  try { const sc = JSON.parse(await file.text()); if (sc.format !== "tof-scene 0") throw new Error("not a tof-scene 0 document");
+    commit(() => {}); S.scene = sc; S.sel = 0; changed(); } catch (e) { toast("Import failed: " + e.message); }
+}
+async function postStub(path, what) {
+  const j = await api(path, S.scene); toast(what + ": " + (j.error || "ok"));
+}
+
+function setMobileTab(tab) {
+  document.body.dataset.tab = tab;
+  document.querySelectorAll("#mobileTabs button").forEach((b) => b.classList.toggle("on", b.dataset.go === tab));
+  render();
+}
+
+async function init() {
+  S.maps = await api("maps");
+  const saved = localStorage.getItem("sceneStudio.scene");
+  S.scene = saved ? JSON.parse(saved) : await api("demo");
+  S.cat = await api("catalog/" + S.scene.map);
+  for (const [k, v] of Object.entries(KINDS)) $("#addKind").append(el("option", { value: k }, v.label));
+  $("#sceneTitle").addEventListener("change", (e) => commit((sc) => (sc.title = e.target.value)));
+  $("#undoBtn").onclick = undo; $("#redoBtn").onclick = redo;
+  $("#buildBtn").onclick = () => postStub("build", "Build");
+  $("#previewBtn").onclick = () => postStub("preview", "Preview");
+  $("#prevStep").onclick = () => select(Math.max(0, S.sel - 1));
+  $("#nextStep").onclick = () => select(Math.min(S.scene.steps.length - 1, S.sel + 1));
+  $("#playBtn").onclick = play; $("#addStep").onclick = addStep; $("#delStep").onclick = del;
+  $("#moveLeft").onclick = () => move(-1); $("#moveRight").onclick = () => move(1);
+  stagePointer();
+  $("#newShot").onclick = newShot; $("#exportBtn").onclick = exportScene;
+  $("#importFile").onchange = (e) => e.target.files[0] && importScene(e.target.files[0]);
+  $("#resetBtn").onclick = async () => { localStorage.removeItem("sceneStudio.scene"); S.scene = await api("demo"); S.undo = []; S.redo = []; S.sel = 0; changed(); };
+  document.querySelectorAll("#center .tabs button[data-view]").forEach((b) => b.onclick = () => setView(b.dataset.view));
+  $("#rotL").onclick = () => { V.rot = (V.rot + 270) % 360; renderStage(); };
+  $("#rotR").onclick = () => { V.rot = (V.rot + 90) % 360; renderStage(); };
+  $("#isoBtn").onclick = () => { V.iso = true; $("#isoBtn").classList.add("on"); $("#topBtn").classList.remove("on"); renderStage(); };
+  $("#topBtn").onclick = () => { V.iso = false; $("#topBtn").classList.add("on"); $("#isoBtn").classList.remove("on"); renderStage(); };
+  $("#zoomIn").onclick = () => { V.zoom = Math.min(6, V.zoom * 1.25); renderStage(); };
+  $("#zoomOut").onclick = () => { V.zoom = Math.max(.3, V.zoom / 1.25); renderStage(); };
+  $("#fitBtn").onclick = () => { V.zoom = 1; V.pan = [0, 0]; renderStage(); };
+  document.querySelectorAll("#layers input[data-layer]").forEach((c) => c.onchange = () => { V.layers[c.dataset.layer] = c.checked; renderStage(); });
+  $("#modeStill").onclick = () => { S.gameMode = "still"; $("#modeStill").classList.add("on"); $("#modeLive").classList.remove("on"); renderGame(); };
+  $("#modeLive").onclick = () => { S.gameMode = "live"; $("#modeLive").classList.add("on"); $("#modeStill").classList.remove("on"); renderGame(); };
+  $("#crashBanner").onclick = () => { if (matchMedia("(max-width: 900px)").matches) setMobileTab("stage"); setView("runs"); };
+  $("#mapHook").onclick = openHookDialog;
+  $("#hookCancel").onclick = () => $("#hookDialog").close();
+  $("#hookOk").onclick = () => { const v = $("#hookPick").value; $("#hookDialog").close(); if (v !== S.scene.hook) commit((sc) => (sc.hook = v)); };
+  S.mockRuns = await api("runs");
+  document.querySelectorAll("#inspector .tabs button").forEach((b) => b.onclick = () => {
+    document.querySelectorAll("#inspector .tabs button").forEach((x) => x.classList.toggle("on", x === b));
+    $("#props").hidden = b.dataset.insp !== "props"; $("#script").hidden = b.dataset.insp !== "script"; });
+  document.querySelectorAll("#mobileTabs button").forEach((b) => b.onclick = () => setMobileTab(b.dataset.go));
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("input, textarea, select")) return;
+    if (e.ctrlKey && e.key === "z") { e.preventDefault(); undo(); }
+    else if (e.ctrlKey && (e.key === "y" || (e.shiftKey && e.key === "Z"))) { e.preventDefault(); redo(); }
+    else if (e.key === "ArrowRight") select(Math.min(S.scene.steps.length - 1, S.sel + 1));
+    else if (e.key === "ArrowLeft") select(Math.max(0, S.sel - 1));
+    else if (e.key === "Delete") del();
+  });
+  window.addEventListener("resize", () => { renderStage(); renderTimeline(); });
+  document.body.dataset.tab = "stage";
+  render(); runCheck(); renderCrash();
+}
+init().catch((e) => { document.body.prepend(el("pre", { id: "fatal", style: "color:#e5534b;padding:12px" }, "Scene Studio failed to start: " + e.stack)); });
