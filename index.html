@@ -16,6 +16,7 @@
     <button id="previewBtn" class="primary">Preview in game</button>
   </div>
   <div id="status" role="status"></div>
+  <div id="roBanner" hidden><span>Recorded from the game: read only.</span><button id="copyScene" class="small primary">Copy to a new scene</button></div>
   <button id="crashBanner" hidden></button>
 </header>
 <dialog id="hookDialog">
@@ -26,9 +27,20 @@
   <div class="row" style="margin-top:14px;justify-content:flex-end"><button id="hookCancel">Cancel</button><button id="hookOk" class="primary">Use this</button></div>
 </dialog>
 
+<dialog id="mapDialog" class="wide">
+  <div class="row" style="align-items:center"><h3 style="margin:0;flex:1">Pick a map</h3>
+    <input id="mapFilter" placeholder="Filter: id or class" style="width:180px">
+    <label class="muted" style="font-size:12px"><input id="mapCatOnly" type="checkbox" style="width:auto"> with catalogue</label>
+    <button id="mapClose" class="small">Close</button></div>
+  <div id="mapNote" class="muted" style="font-size:12px;margin-top:6px"></div>
+  <div id="mapGrid"></div>
+</dialog>
+<div id="ctxMenu" hidden role="menu"></div>
+
 <main id="work">
   <aside id="library" class="pane" data-tab="library">
-    <section><h3>Maps</h3><ul id="mapList" class="list"></ul></section>
+    <section><h3>Scenes</h3><ul id="sceneList" class="list"></ul></section>
+    <section><h3>Map <button id="pickMap" class="small">Choose&hellip;</button></h3><ul id="mapList" class="list"></ul></section>
     <section><h3>Cast</h3><ul id="castList" class="list"></ul></section>
     <section><h3>Shots <button id="newShot" class="small">+ New</button></h3><ul id="shotList" class="list"></ul></section>
     <section><h3>File</h3>
@@ -44,7 +56,7 @@
       <span id="stageHint" class="muted"></span></div>
     <div id="stageWrap">
       <div id="stageTools">
-        <div class="seg"><button id="rotL" title="Rotate left 90 degrees">&#10226;</button><button id="rotR" title="Rotate right 90 degrees">&#10227;</button></div>
+        <div class="seg"><button id="rotL" title="Turn left 45 degrees (Left arrow; hold to keep turning)">&#10226;</button><button id="rotR" title="Turn right 45 degrees (Right arrow)">&#10227;</button></div>
         <div class="seg"><button id="isoBtn" class="on" title="Isometric view">Iso</button><button id="topBtn" title="Top-down view">Top</button></div>
         <div class="seg"><button id="zoomOut" title="Zoom out">&minus;</button><button id="fitBtn" title="Fit the map">Fit</button><button id="zoomIn" title="Zoom in">+</button></div>
         <details id="layers"><summary>Layers</summary><div class="menu">
@@ -76,15 +88,11 @@
 
 <footer id="timeline" class="pane" data-tab="steps">
   <div class="tlbar">
-    <button id="prevStep" title="Previous step">&#9664;</button>
+    <button id="prevStep" title="Previous step ([)">&#9664;</button>
     <button id="playBtn" title="Play">Play</button>
-    <button id="nextStep" title="Next step">&#9654;</button>
+    <button id="nextStep" title="Next step (])">&#9654;</button>
     <span class="sep"></span>
-    <select id="addKind" aria-label="Step kind"></select>
-    <button id="addStep">Add after</button>
-    <button id="moveLeft" title="Move earlier">Earlier</button>
-    <button id="moveRight" title="Move later">Later</button>
-    <button id="delStep" class="danger">Delete</button>
+    <button id="addStep" title="Add a step after the selected one (or right-click a step)">+ Step</button>
     <span id="stepInfo" class="muted"></span>
   </div>
   <div id="tlScroll"><div id="tlGrid"></div></div>

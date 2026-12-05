@@ -17,11 +17,12 @@ const STATIC_DEMO = !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname
 async function api(path, body) {
   if (!STATIC_DEMO) {
     const r = await fetch("/api/" + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
-    return r.json();
+    return body === undefined && r.status === 404 ? null : r.json();
   }
-  if (path === "check") return { errors: [], warnings: [], estimates: [], demo: true };
+  if (path === "check") return { errors: [], warnings: [], estimates: [], demo: true, readonly: body && body.readonly };
   if (body !== undefined) return { error: "not available in the demo site" };
-  return (await fetch("api/" + path.replace(/\//g, "_") + ".json")).json();
+  const r = await fetch("api/" + path.replace(/\//g, "_") + ".json");
+  return r.ok ? r.json() : null;
 }
 const SVG = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
@@ -38,12 +39,15 @@ const KINDS = {
   together: { label: "Together",    track: "multi",  blank: () => ({ op: "together", steps: [
     { op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 }, { op: "walk", who: S.scene.cast[1], x: 1500, z: -1600 }] }) },
   restore:  { label: "Restore",     track: "multi",  blank: () => ({ op: "restore", who: [...S.scene.cast] }) },
+  call:     { label: "Game call",   track: "Game",   blank: null },   // recorded game scenes only: a native not read yet
 };
+const ADDABLE = Object.keys(KINDS).filter((k) => KINDS[k].blank);
 const WINDOW = 39;   // characters per message line (window cap 40 cells, minus the quote or indent)
 
 const S = { scene: null, cat: null, maps: [], sel: 0, sub: null, undo: [], redo: [], check: null, playing: null,
   view: "stage", insp: "props", pick: null, runs: [], mockRuns: [], gameMode: "still", crashSeen: false,
-  arm: null, drag: null, viewport: null };
+  arm: null, armWalk: null, drag: null, viewport: null, sceneId: "demo", scenes: [], allMaps: null };
+const readonly = () => !!(S.scene && S.scene.readonly);
 
 // ---------- model helpers ----------
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -57,12 +61,14 @@ function summary(st) {
   switch (st.op) {
     case "cut": return "Cut to " + st.shot;
     case "wait": return "Wait " + st.frames + "f";
-    case "fade": return "Fade " + st.dir + " (" + st.time + ")";
+    case "fade": return "Fade " + st.dir + (st.colour ? " " + (st.dir === "out" ? "to " : "from ") + st.colour : "") + (st.game ? "" : " (" + st.time + ")");
     case "flash": return "Flash (" + st.time + ")";
     case "place": return "Place " + n(st.who);
     case "face": return n(st.who) + " faces " + (st.toward ? n(st.toward) : st.angle);
     case "walk": return n(st.who) + " walks";
-    case "say": return n(st.who) + ": " + st.text.replace(/\|/g, " ");
+    case "say": return st.who ? n(st.who) + ": " + st.text.replace(/\|/g, " ")
+      : "Line " + st.line + " (window " + st.window + ", game text not shown)";
+    case "call": return st.text;
     case "together": return "Together: " + st.steps.map(summary).join(" + ");
     case "restore": return "Restore " + st.who.map(n).join(", ");
   }
@@ -98,13 +104,14 @@ function simulate(upto) {
 
 // ---------- persistence, undo, check ----------
 function commit(mutator) {
+  if (readonly()) { toast("This scene was recorded from the game and is read only. Copy it to a new scene to edit."); return renderStage(); }
   S.undo.push(JSON.stringify(S.scene)); if (S.undo.length > 200) S.undo.shift();
   S.redo = [];
   mutator(S.scene);
   changed();
 }
 function changed() {
-  localStorage.setItem("sceneStudio.scene", JSON.stringify(S.scene));
+  if (!readonly()) localStorage.setItem("sceneStudio.scene", JSON.stringify(S.scene));
   S.sel = Math.max(0, Math.min(S.sel, S.scene.steps.length - 1));
   render();
   scheduleCheck();
@@ -128,8 +135,10 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = fal
 // ---------- rendering ----------
 function render() {
   $("#sceneTitle").value = S.scene.title;
-  const hook = S.cat.hooks[S.scene.hook];
-  $("#mapHook").textContent = "map " + S.scene.map + " - " + (hook ? hook.label : S.scene.hook);
+  const hook = (S.cat.hooks || {})[S.scene.hook];
+  $("#mapHook").textContent = "map " + S.scene.map + " - " + (readonly() ? "recorded game cutscene" : hook ? hook.label : S.scene.hook || "no hook yet");
+  $("#roBanner").hidden = !readonly();
+  $("#sceneTitle").readOnly = readonly();
   renderLibrary(); renderStage(); renderTimeline(); renderProps(); renderScript(); renderStatus();
 }
 
@@ -137,7 +146,9 @@ function renderStatus() {
   const st = $("#status"); st.textContent = "";
   if (!S.check) return st.append(el("span", { class: "muted" }, "checking..."));
   const n = S.check.errors.length, w = S.check.warnings.length;
-  if (S.check.demo) {
+  if (readonly()) {
+    st.append(el("span", { class: "muted" }, "Recorded game scene (" + S.scene.steps.length + " steps)"));
+  } else if (S.check.demo) {
     st.append(el("span", { class: "muted", title: "Checks and collider warnings run with the local server only" }, "Demo: checks off"));
   } else if (n) {
     const first = S.check.errors[0];
@@ -149,9 +160,12 @@ function renderStatus() {
 }
 
 function renderLibrary() {
+  const sl0 = $("#sceneList"); sl0.textContent = "";
+  for (const sc of S.scenes) sl0.append(el("li", { class: sc.id === S.sceneId ? "on" : "", onclick: () => openScene(sc.id) },
+    sc.readonly ? "Game: " + sc.title.replace(/^Game: /, "") : "My scene", el("span", { class: "sub" }, sc.readonly ? "recorded" : "editable")));
   const ml = $("#mapList"); ml.textContent = "";
-  for (const m of S.maps) ml.append(el("li", { class: m.map === S.scene.map ? "on" : "" }, el("span", {}, m.map), el("span", { class: "sub" }, m.title)));
-  ml.append(el("li", { class: "disabled" }, "Other maps", el("span", { class: "sub" }, "no catalogue yet")));
+  ml.append(el("li", { class: "on", onclick: openMapDialog, title: "Choose another map" }, el("span", {}, S.scene.map),
+    el("span", { class: "sub" }, S.cat.stub ? "no catalogue yet" : S.cat.title)));
   const cl = $("#castList"); cl.textContent = "";
   for (const c of S.scene.cast) {
     const i = castInfo(c);
@@ -162,8 +176,10 @@ function renderLibrary() {
   const names = [...Object.keys(S.cat.shots), ...Object.keys(S.scene.shots)];
   for (const name of names) {
     const sh = shotOf(name);
-    const li = el("li", { class: cur() && cur().op === "cut" && cur().shot === name ? "on" : "" }, name,
-      el("span", { class: "sub" }, sh.game ? "game shot" : "eye " + sh.eye.slice(0, 1) + ", " + sh.eye[2]));
+    const li = el("li", { class: cur() && cur().op === "cut" && cur().shot === name ? "on" : "",
+      title: cur() && cur().op === "cut" ? "Use this shot in the selected camera cut" : "",
+      onclick: () => { if (cur() && cur().op === "cut" && cur().shot !== name) commit(() => { cur().shot = name; }); } },
+      name, el("span", { class: "sub" }, sh.game ? (sh.eye ? "game" : "game, position unknown") : "eye " + sh.eye[0] + ", " + sh.eye[2]));
     sl.append(li);
   }
   castPlaceButtons();
@@ -266,7 +282,7 @@ function renderStage() {
   // Camera: eye raised to its height with a stem, line to the look-at point.
   const sh = shotOf(sim.shot);
   if (V.layers.camera) {
-    if (sh && !sh.game) {
+    if (sh && sh.eye) {
       const eye = dragging && dragging.kind === "eye" ? [dragging.x, sh.eye[1], dragging.z] : sh.eye;
       const look = dragging && dragging.kind === "look" ? [dragging.x, sh.look[1], dragging.z] : sh.look;
       const [eg, egy] = P(eye[0], eye[2]), [ex, ey] = P(eye[0], eye[2], eye[1]);
@@ -274,13 +290,18 @@ function renderStage() {
       g.append(svg("line", { x1: eg, y1: egy, x2: ex, y2: ey, stroke: "#7aa2f7", "stroke-opacity": .5 }));
       g.append(svg("line", { x1: lg, y1: lgy, x2: lx, y2: ly, stroke: "#7aa2f7", "stroke-opacity": .3 }));
       g.append(svg("line", { x1: ex, y1: ey, x2: lx, y2: ly, stroke: "#7aa2f7", "stroke-width": 1.5, "stroke-dasharray": "2 3" }));
-      const editable = !!S.scene.shots[sim.shot];
-      const eyeEl = svg("rect", { x: ex - 8, y: ey - 6, width: 16, height: 12, rx: 2, fill: "#7aa2f7", class: editable ? "drag" : "" });
+      const editable = !!S.scene.shots[sim.shot] && !readonly();
+      // A camera glyph at the eye, its lens turned toward the look-at point on screen.
+      const deg = Math.atan2(ly - ey, lx - ex) * 180 / Math.PI;
+      const eyeEl = svg("g", { transform: "translate(" + ex + " " + ey + ") rotate(" + deg + ")", class: editable ? "drag" : "" });
+      eyeEl.append(svg("rect", { x: -12, y: -8, width: 17, height: 16, rx: 3, fill: "#7aa2f7", stroke: "#0d1117", "stroke-width": 1.5 }),
+        svg("polygon", { points: "5,-4 13,-9 13,9 5,4", fill: "#7aa2f7", stroke: "#0d1117", "stroke-width": 1.5 }),
+        svg("circle", { cx: -4, cy: 0, r: 3.5, fill: "#0d1117" }));
       const lookEl = svg("circle", { cx: lx, cy: ly, r: 6, fill: "#15171b", stroke: "#7aa2f7", "stroke-width": 2, class: editable ? "drag" : "" });
       if (editable) { eyeEl.dataset.drag = "eye"; lookEl.dataset.drag = "look"; }
       g.append(eyeEl, lookEl);
-      label(ex + 12, ey - 8, "camera: " + sim.shot, { fill: "#7aa2f7", "font-size": 11 });
-    } else label(12, H - 12, "camera: " + sim.shot + " (game shot; position not in the catalogue yet)", { fill: "#7aa2f7", "font-size": 11 });
+      label(ex + 14, ey - 12, "camera: " + sim.shot + (sh.game ? " (game)" : ""), { fill: "#7aa2f7", "font-size": 11 });
+    } else label(12, H - 12, "camera: " + sim.shot + " (game shot; position unknown)", { fill: "#7aa2f7", "font-size": 11 });
   }
   // Actors, sorted back to front by screen y, as upright markers with a ground shadow.
   const actors = Object.entries(sim.pose).map(([name, p]) => {
@@ -313,43 +334,85 @@ function renderStage() {
   const tgt = editTarget();
   $("#stageHint").textContent = S.arm ? "Tap the stage to place " + castInfo(S.arm).name
     : tgt && ("x" in tgt) ? "Drag " + castInfo(tgt.who).name + " or tap the stage to set the point"
-    : tgt && tgt.op === "cut" && S.scene.shots[tgt.shot] ? "Drag the camera or its look-at point" : "Drag an actor to add a walk";
+    : S.armWalk ? "Tap the stage where " + castInfo(S.armWalk).name + " should walk"
+    : readonly() ? "Recorded game scene: step through it, or copy it to edit"
+    : tgt && tgt.op === "cut" && S.scene.shots[tgt.shot] ? "Drag the camera or its look-at point" : "Drag an actor to add a walk; right-click for more";
 }
 
-// Pointer handling: drag markers, pan the background, tap to set a point, wheel to zoom.
+// Pointer handling. One pointer: drag a marker, pan the background, tap to set a point; long-press (touch) opens the
+// context menu. Right-button or Shift drag: orbit. Two pointers (touch): pinch to zoom, twist to rotate. Wheel: zoom
+// toward the cursor.
 function stagePointer() {
   const g = $("#stage");
   const toLocal = (ev) => { const r = g.getBoundingClientRect(), vb = g.viewBox.baseVal;
     return [(ev.clientX - r.left) * vb.width / r.width, (ev.clientY - r.top) * vb.height / r.height]; };
+  const pts = new Map();               // pointerId -> [x, y] in stage units
+  let pinch = null, longPress = null, swallowMenu = false;
+  const cancelLong = () => { clearTimeout(longPress); longPress = null; };
+  const twoFinger = () => {
+    const [a, b] = [...pts.values()];
+    return { d: Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ang: Math.atan2(b[1] - a[1], b[0] - a[0]), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+  };
   g.addEventListener("pointerdown", (ev) => {
-    const hit = ev.target.closest("[data-drag]");
-    const [sx, sy] = toLocal(ev);
-    S.drag = { kind: null, start: [sx, sy], pan0: [...V.pan], moved: false, target: hit ? hit.dataset.drag : null };
-    if (hit) { const d = hit.dataset.drag; S.drag.kind = d.startsWith("actor:") ? "actor" : d; S.drag.who = d.startsWith("actor:") ? d.slice(6) : null; }
+    hideMenu();
+    const p = toLocal(ev); pts.set(ev.pointerId, p);
     try { g.setPointerCapture(ev.pointerId); } catch (e) { /* synthetic events in the dev harness */ }
+    if (pts.size === 2) {               // second finger: drop any single-pointer gesture, start pinch/twist
+      cancelLong(); S.drag = null; g.classList.remove("panning");
+      const t = twoFinger(); pinch = { ...t, zoom: V.zoom, rot: V.rot, pan: [...V.pan] };
+      return;
+    }
+    if (pts.size > 2) return;
+    const hit = ev.target.closest("[data-drag]");
+    const orbit = ev.button === 2 || ev.shiftKey;
+    S.drag = { kind: null, start: p, pan0: [...V.pan], rot0: V.rot, moved: false, orbit, target: hit ? hit.dataset.drag : null };
+    if (hit && !orbit) { const d = hit.dataset.drag; S.drag.kind = d.startsWith("actor:") ? "actor" : d; S.drag.who = d.startsWith("actor:") ? d.slice(6) : null; }
+    if (ev.pointerType === "touch") longPress = setTimeout(() => {
+      const d = S.drag; if (!d || d.moved) return;
+      S.drag = null; swallowMenu = true; openStageMenu(ev.clientX, ev.clientY, d.start, d.who);
+    }, 500);
   });
   g.addEventListener("pointermove", (ev) => {
+    if (!pts.has(ev.pointerId)) return;
+    const p = toLocal(ev); pts.set(ev.pointerId, p);
+    if (pinch && pts.size === 2) {
+      const t = twoFinger(), f = t.d / pinch.d;
+      V.zoom = Math.max(.3, Math.min(8, pinch.zoom * f));
+      V.rot = pinch.rot - (t.ang - pinch.ang) * 180 / Math.PI;
+      V.pan = [pinch.pan[0] + t.mid[0] - pinch.mid[0], pinch.pan[1] + t.mid[1] - pinch.mid[1]];
+      return renderStage();
+    }
     if (!S.drag) return;
-    const [sx, sy] = toLocal(ev);
-    if (!S.drag.moved && Math.hypot(sx - S.drag.start[0], sy - S.drag.start[1]) < 5) return;
-    S.drag.moved = true;
-    if (!S.drag.kind) { V.pan = [S.drag.pan0[0] + sx - S.drag.start[0], S.drag.pan0[1] + sy - S.drag.start[1]]; g.classList.add("panning"); }
-    else { const [x, z] = snapPt(...S.viewport.unP(sx, sy)); S.drag.x = x; S.drag.z = z; }
+    if (!S.drag.moved && Math.hypot(p[0] - S.drag.start[0], p[1] - S.drag.start[1]) < 6) return;
+    S.drag.moved = true; cancelLong();
+    if (S.drag.orbit) { V.rot = S.drag.rot0 + (p[0] - S.drag.start[0]) * 0.4; g.classList.add("panning"); }
+    else if (!S.drag.kind) { V.pan = [S.drag.pan0[0] + p[0] - S.drag.start[0], S.drag.pan0[1] + p[1] - S.drag.start[1]]; g.classList.add("panning"); }
+    else { const [x, z] = snapPt(...S.viewport.unP(...p)); S.drag.x = x; S.drag.z = z; }
     renderStage();
   });
-  g.addEventListener("pointerup", (ev) => {
+  const up = (ev) => {
+    pts.delete(ev.pointerId); cancelLong();
+    if (pinch) { if (pts.size < 2) pinch = null; S.drag = null; return; }
     const d = S.drag; S.drag = null; g.classList.remove("panning");
-    if (!d) return;
-    const [sx, sy] = toLocal(ev);
-    const [x, z] = snapPt(...S.viewport.unP(sx, sy));
+    if (!d || ev.type === "pointercancel") return renderStage();
+    if (d.orbit) { if (d.moved) swallowMenu = true; return renderStage(); }
+    const [x, z] = snapPt(...S.viewport.unP(...toLocal(ev)));
     if (!d.moved) { if (!d.kind) tapAt(x, z); return renderStage(); }
     if (d.kind === "actor") dropActor(d.who, d.x, d.z);
     else if (d.kind === "eye" || d.kind === "look") {
       const name = simulate(S.sel).shot;
-      commit((sc) => { const p = sc.shots[name][d.kind]; p[0] = d.x; p[2] = d.z; });
+      commit((sc) => { const q = sc.shots[name][d.kind]; q[0] = d.x; q[2] = d.z; });
     } else renderStage();
+  };
+  g.addEventListener("pointerup", up);
+  g.addEventListener("pointercancel", up);
+  g.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    if (swallowMenu) { swallowMenu = false; return; }
+    const hit = ev.target.closest('[data-drag^="actor:"]');
+    openStageMenu(ev.clientX, ev.clientY, toLocal(ev), hit ? hit.dataset.drag.slice(6) : null);
   });
-  g.addEventListener("wheel", (ev) => { ev.preventDefault(); V.zoom = Math.max(.3, Math.min(6, V.zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15))); renderStage(); }, { passive: false });
+  g.addEventListener("wheel", (ev) => { ev.preventDefault(); zoomAt(ev.deltaY < 0 ? 1.15 : 1 / 1.15, toLocal(ev)); }, { passive: false });
   // Drag a cast member from the library onto the stage: adds a Place step there.
   g.addEventListener("dragover", (ev) => ev.preventDefault());
   g.addEventListener("drop", (ev) => {
@@ -357,16 +420,38 @@ function stagePointer() {
     const [x, z] = snapPt(...S.viewport.unP(...toLocal(ev))); insertPlace(who, x, z);
   });
 }
+// Zoom by factor f keeping the stage point p (stage units) still; with no point, the centre stays.
+function zoomAt(f, p) {
+  const g = $("#stage"), W = g.clientWidth || 800, H = g.clientHeight || 500;
+  const z = Math.max(.3, Math.min(8, V.zoom * f)); f = z / V.zoom; V.zoom = z;
+  const [sx, sy] = p || [W / 2, H / 2];
+  V.pan = [sx - W / 2 - f * (sx - W / 2 - V.pan[0]), sy - H / 2 - f * (sy - H / 2 - V.pan[1])];
+  renderStage();
+}
+// Smooth turns: each call adds to the target angle and restarts a 220 ms ease-out from the current angle, so a held
+// key keeps turning. Timed by the clock, stepped by a 16 ms timer (requestAnimationFrame stalls in the headless checks).
+let rotAnim = null;
+function turn(deg) {
+  const from = V.rot, to = (rotAnim ? V.rotTarget : V.rot) + deg, t0 = performance.now();
+  V.rotTarget = to;
+  clearInterval(rotAnim);
+  rotAnim = setInterval(() => {
+    const u = Math.min(1, (performance.now() - t0) / 220);
+    V.rot = from + (to - from) * (1 - Math.pow(1 - u, 3));
+    if (u >= 1) { clearInterval(rotAnim); rotAnim = null; }
+    renderStage();
+  }, 16);
+}
 function tapAt(x, z) {
   if (S.arm) { const who = S.arm; S.arm = null; $("#stage").classList.remove("arming"); return insertPlace(who, x, z); }
-  const t = editTarget(); if (!t) return;
+  if (S.armWalk) { const who = S.armWalk; S.armWalk = null; $("#stage").classList.remove("arming"); return addWalk(who, x, z); }
+  const t = editTarget(); if (!t || readonly()) return;
   if ("x" in t) commit(() => { t.x = x; t.z = z; });
 }
 function dropActor(who, x, z) {
   const t = editTarget();
   if (t && (t.op === "walk" || t.op === "place") && t.who === who) return commit(() => { t.x = x; t.z = z; });
-  commit((sc) => sc.steps.splice(S.sel + 1, 0, { op: "walk", who, x, z }));
-  select(S.sel + 1); toast("Added step " + (S.sel + 1) + ": " + castInfo(who).name + " walks there.");
+  addWalk(who, x, z);
 }
 function insertPlace(who, x, z) {
   if (!S.scene.cast.includes(who)) return toast(castInfo(who).name + " is not in this scene's cast.");
@@ -374,14 +459,14 @@ function insertPlace(who, x, z) {
   select(S.sel + 1); toast("Added step " + (S.sel + 1) + ": place " + castInfo(who).name + ".");
 }
 
-function trackRows() { return ["Camera", "Screen", "Text", ...S.scene.cast]; }
+function trackRows() { return ["Camera", "Screen", "Text", ...S.scene.cast, ...(S.scene.steps.some((s) => s.op === "call") ? ["Game"] : [])]; }
 function tracksOf(st) {
   const k = KINDS[st.op];
   if (!k) return [];
   if (k.track === "who") return [st.who];
   if (st.op === "together") return st.steps.map((s) => s.who);
   if (st.op === "restore") return st.who;
-  if (st.op === "say") return ["Text", st.who];
+  if (st.op === "say") return st.who ? ["Text", st.who] : ["Text"];
   return k.track ? [k.track] : [];
 }
 
@@ -393,8 +478,10 @@ function renderTimeline() {
   if (narrow) {
     steps.forEach((st, i) => {
       const bad = problemsFor(i).length;
-      grid.append(el("div", { class: "card" + (i === S.sel ? " sel" : "") + (bad ? " bad" : "") + (crashRun() && crashRun().step[0] === i ? " crashed" : ""), onclick: () => select(i) },
-        el("div", {}, (i + 1) + ". " + summary(st)), el("div", { class: "meta" }, KINDS[st.op].label + " - " + estText(i))));
+      const card = el("div", { class: "card" + (i === S.sel ? " sel" : "") + (bad ? " bad" : "") + (crashRun() && crashRun().step[0] === i ? " crashed" : ""), onclick: () => select(i) },
+        st.game ? el("span", { class: "at" }, "@" + st.game.at + (st.game.status === "inferred" ? " inferred" : "")) : null,
+        el("div", {}, (i + 1) + ". " + summary(st)), el("div", { class: "meta" }, KINDS[st.op].label + " - " + estText(i)));
+      stepMenuOn(card, i); grid.append(card);
     });
   } else {
     const rows = trackRows();
@@ -402,8 +489,9 @@ function renderTimeline() {
     grid.style.gridTemplateColumns = "90px " + widths.map((w) => w + "px").join(" ");
     grid.append(el("div", { class: "tlhead" }, "step"));
     const crashed = crashRun() ? crashRun().step[0] : -1;
-    steps.forEach((st, i) => grid.append(el("div", { class: "tlcol" + (i === S.sel ? " sel cur" : "") + (i === crashed ? " crashed" : ""), onclick: () => select(i), title: estText(i) },
-      (i + 1) + " " + KINDS[st.op].label)));
+    steps.forEach((st, i) => { const col = el("div", { class: "tlcol" + (i === S.sel ? " sel cur" : "") + (i === crashed ? " crashed" : ""), onclick: () => select(i), title: estText(i) },
+      (i + 1) + " " + KINDS[st.op].label, st.game ? el("span", { class: "at" }, "@" + st.game.at) : null);
+      stepMenuOn(col, i); grid.append(col); });
     for (const r of rows) {
       const isCast = S.scene.cast.includes(r);
       grid.append(el("div", { class: "tlhead" }, isCast ? el("span", { class: "dot", style: "background:" + castInfo(r).color }) : null, isCast ? castInfo(r).name : r));
@@ -411,12 +499,14 @@ function renderTimeline() {
         const hit = tracksOf(st).includes(r);
         const sub = st.op === "together" ? st.steps.findIndex((s) => s.who === r) : -1;
         const bad = hit && (sub >= 0 ? problemsFor(i, sub).length : problemsFor(i).length);
-        const label = !hit ? "" : sub >= 0 ? summary(st.steps[sub]) : (st.op === "say" && r === "Text") ? st.text.replace(/\|/g, " ") : summary(st);
-        const color = isCast ? castInfo(r).color : r === "Camera" ? "#7aa2f7" : r === "Screen" ? "#8b919b" : "#b48ead";
-        grid.append(el("div", {
-          class: "tlcell" + (hit ? " fill" : "") + (i === S.sel && (S.sub === null || sub === S.sub || sub < 0) ? " sel" : "") + (bad ? " bad" : ""),
-          style: hit ? "border-left: 3px solid " + color : "", title: label,
-          onclick: () => select(i, sub >= 0 ? sub : null) }, label));
+        const label = !hit ? "" : sub >= 0 ? summary(st.steps[sub]) : (st.op === "say" && r === "Text" && st.text) ? st.text.replace(/\|/g, " ") : summary(st);
+        const color = isCast ? castInfo(r).color : r === "Camera" ? "#7aa2f7" : r === "Screen" ? "#8b919b" : r === "Game" ? "#5d636d" : "#b48ead";
+        const cell = el("div", {
+          class: "tlcell" + (hit ? " fill" : "") + (i === S.sel && (S.sub === null || sub === S.sub || sub < 0) ? " sel" : "") + (bad ? " bad" : "")
+            + (hit && st.game && st.game.status === "inferred" ? " inferred" : "") + (hit && st.op === "call" ? " call" : ""),
+          style: hit ? "border-left: 3px solid " + color : "", title: label + (st.game ? "  (@" + st.game.at + ", " + st.game.status + ", " + st.game.calls + ")" : ""),
+          onclick: () => select(i, sub >= 0 ? sub : null) }, label);
+        stepMenuOn(cell, i); grid.append(cell);
       });
     }
   }
@@ -426,6 +516,8 @@ function renderTimeline() {
 const est = (i) => (S.check && S.check.estimates ? S.check.estimates[i] : null);
 function estText(i) {
   const st = S.scene.steps[i], e = est(i);
+  if (st.op === "call") return "game call, not editable";
+  if (st.game && st.op === "wait") return st.frames + " video frames between calls in the trace";
   if (st.op === "walk" || st.op === "together") return "until arrived";
   if (st.op === "say") return "until the player confirms";
   if (e === null || e === undefined) return "";
@@ -446,6 +538,7 @@ function renderProps() {
   const st = cur();
   if (!st) return box.append(el("p", { class: "muted" }, "No steps yet. Add one from the timeline."));
   const t = editTarget();
+  if (readonly()) return renderGameProps(box, st);
   const set = (k, v) => commit(() => { t[k] = v; });
   box.append(el("div", { class: "kind" }, (S.sel + 1) + ". " + KINDS[st.op].label + (t !== st ? " > " + KINDS[t.op].label : "")));
   const add = (...xs) => box.append(...xs.flat().filter(Boolean));
@@ -460,9 +553,12 @@ function renderProps() {
           num(sh.eye[0], (v) => setv("eye", 0, v)), num(sh.eye[1], (v) => setv("eye", 1, v)), num(sh.eye[2], (v) => setv("eye", 2, v)))));
         add(field("Looks at x, height, z", el("div", { class: "pair", style: "grid-template-columns:1fr 1fr 1fr" },
           num(sh.look[0], (v) => setv("look", 0, v)), num(sh.look[1], (v) => setv("look", 1, v)), num(sh.look[2], (v) => setv("look", 2, v)))));
-        add(field("Stage click sets", pick(S.pick || "eye", [["eye", "camera position"], ["look", "look-at point"]], (v) => { S.pick = v; renderStage(); })));
-        add(el("div", { class: "help" }, "Height is negative upward (game units). A cut is instant; camera moves are not supported yet."));
-      } else add(el("div", { class: "help" }, "A shot from the game's own script. Its position is not in the catalogue yet."));
+        add(el("div", { class: "help" }, "Drag the camera or the ring it looks at on the stage. Height is negative upward (game units). A cut is instant; camera moves are not supported yet."));
+      } else {
+        const g2 = shotOf(t.shot);
+        add(el("div", { class: "help" }, g2 && g2.eye ? "The game's own shot (" + g2.label + "): eye " + g2.eye.join(", ") + ", looks at " + g2.look.join(", ") + ". Read only; make a new camera to change it."
+          : "A shot from the game's own script. Its position is unknown."));
+      }
       break;
     }
     case "wait": add(field("Frames", num(t.frames, (v) => set("frames", v), { min: 1 }), "Unit not checked yet (video frames or 30 Hz ticks).")); break;
@@ -515,6 +611,20 @@ function renderProps() {
     el("button", { class: "small danger", style: "margin:12px 0 0 6px", onclick: () => commit(() => { st.steps.splice(S.sub, 1); S.sub = null; }) }, "Remove from together"));
   for (const e of problemsFor(S.sel, t !== st ? S.sub : undefined)) add(el("div", { class: "problem" }, e.message + " - " + e.fix));
   for (const w of warningsFor(S.sel)) add(el("div", { class: "warning" }, w.message + (w.fix ? " - " + w.fix : "")));
+}
+// A step of a recorded game scene: what the game did, when, and how sure we are.
+function renderGameProps(box, st) {
+  const add = (...xs) => box.append(...xs.flat().filter(Boolean));
+  add(el("div", { class: "kind" }, (S.sel + 1) + ". " + KINDS[st.op].label), el("p", {}, summary(st)));
+  const g = st.game || {};
+  const kv = (k, v) => [el("label", {}, k), el("div", {}, v)];
+  add(kv("Video frame", g.at !== undefined ? String(g.at) : "-"),
+    kv("Status", g.status === "observed" ? "observed: seen in the trace with these values" : "inferred: the reading of the call is not confirmed"),
+    kv("Natives", g.calls || "-"));
+  if (st.op === "cut") { const sh = shotOf(st.shot); if (sh && sh.eye) add(kv("Eye (n038)", sh.eye.join(", ")), kv("Looks at (n036)", sh.look.join(", "))); }
+  if (st.op === "wait") add(el("div", { class: "help" }, "A gap of " + st.frames + " video frames between calls in the trace, not a wait call."));
+  if (st.op === "say") add(el("div", { class: "help" }, "One message window. Which window belongs to which speaker is not confirmed; the game text is not copied here."));
+  add(el("div", { class: "help", style: "margin-top:12px" }, "Recorded from the game (native-call trace of the Rue opening). Copy it to a new scene to edit."));
 }
 function rulerText(text) {
   return text.split("|").map((l, i) => {
@@ -646,11 +756,16 @@ function castPlaceButtons() {
 
 // ---------- actions ----------
 function select(i, sub = null) { S.sel = i; S.sub = sub; renderLibrary(); renderStage(); renderTimeline(); renderProps(); }
-function addStep() {
-  const kind = $("#addKind").value;
-  commit((sc) => { sc.steps.splice(S.sel + 1, 0, KINDS[kind].blank()); });
-  select(Math.min(S.sel + 1, S.scene.steps.length - 1));
+function addAt(at, kind) {
+  if (readonly()) return commit(() => {});
+  commit((sc) => { sc.steps.splice(at, 0, KINDS[kind].blank()); });
+  select(Math.min(at, S.scene.steps.length - 1));
 }
+function addWalk(who, x, z) {
+  commit((sc) => sc.steps.splice(S.sel + 1, 0, { op: "walk", who, x, z }));
+  select(S.sel + 1); toast("Added step " + (S.sel + 1) + ": " + castInfo(who).name + " walks there.");
+}
+function duplicate(i) { commit((sc) => sc.steps.splice(i + 1, 0, clone(sc.steps[i]))); select(i + 1); }
 function move(d) {
   const j = S.sel + d; if (j < 0 || j >= S.scene.steps.length) return;
   commit((sc) => { const [x] = sc.steps.splice(S.sel, 1); sc.steps.splice(j, 0, x); });
@@ -662,12 +777,121 @@ function play() {
   $("#playBtn").textContent = "Stop"; select(0);
   S.playing = setInterval(() => { if (S.sel >= S.scene.steps.length - 1) return play(); select(S.sel + 1); }, 900);
 }
-function newShot() {
-  let n = 1; while (S.scene.shots["shot" + n]) n++;
-  const name = "shot" + n;
-  commit((sc) => { sc.shots[name] = { eye: [1300, -700, -1600], look: [1200, -800, -2200] };
-    sc.steps.splice(S.sel + 1, 0, { op: "cut", shot: name }); });
-  select(S.sel + 1); toast("New shot " + name + ": click the stage to place the camera, then switch to the look-at point.");
+// A new camera: eye at the point (default: over the first actor), looking at the middle of the map, at the game's
+// usual height (the 0x114 shots sit at 600-950 up).
+function newShot(at) {
+  if (readonly()) return commit(() => {});
+  let n = 1; while (S.scene.shots["Camera " + n]) n++;
+  const name = "Camera " + n, b = bounds();
+  const mid = [Math.round((b.x0 + b.x1) / 2), -750, Math.round((b.z0 + b.z1) / 2)];
+  const first = simulate(S.sel).pose[S.scene.cast[0]];
+  const eye = at ? [at[0], -750, at[1]] : first ? [first.x - 400, -750, first.z + 400] : [mid[0] - 500, -750, mid[2]];
+  commit((sc) => { sc.shots[name] = { eye, look: mid }; sc.steps.splice(S.sel + 1, 0, { op: "cut", shot: name }); });
+  select(S.sel + 1); toast(name + ": drag the camera and the ring it looks at.");
+}
+
+// ---------- context menu (right-click; long-press on touch) ----------
+function hideMenu() { $("#ctxMenu").hidden = true; }
+function showMenu(x, y, items) {
+  const m = $("#ctxMenu"); m.textContent = "";
+  for (const it of items) {
+    if (it === "-") { m.append(el("hr")); continue; }
+    if (it.head) { m.append(el("div", { class: "head" }, it.head)); continue; }
+    const b = el("button", { class: "item" + (it.danger ? " danger" : ""), role: "menuitem",
+      onclick: (e) => { e.stopPropagation(); if (it.sub) return showMenu(x, y, [{ head: it.label }, ...it.sub(), "-", { label: "< Back", run: () => showMenu(x, y, items) }]); hideMenu(); it.run(); } },
+      it.label + (it.sub ? "  >" : ""));
+    if (it.disabled) b.disabled = true;
+    m.append(b);
+  }
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + "px";
+  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + "px";
+}
+const kindItems = (at) => () => ADDABLE.map((k) => ({ label: KINDS[k].label, run: () => addAt(at(), k) }));
+function stepMenu(i) {
+  if (readonly()) return [{ head: "Step " + (i + 1) + " (recorded)" }, { label: "Copy this scene to edit it", run: copyScene }];
+  const n = S.scene.steps.length;
+  return [{ head: "Step " + (i + 1) + ": " + KINDS[S.scene.steps[i].op].label },
+    { label: "Add before", sub: kindItems(() => i) }, { label: "Add after", sub: kindItems(() => i + 1) },
+    { label: "Duplicate", run: () => duplicate(i) }, "-",
+    { label: "Move earlier", disabled: i === 0, run: () => { select(i); move(-1); } },
+    { label: "Move later", disabled: i >= n - 1, run: () => { select(i); move(1); } }, "-",
+    { label: "Delete", danger: true, run: () => { select(i); del(); } }];
+}
+function stepMenuOn(node, i) {
+  node.addEventListener("contextmenu", (e) => { e.preventDefault(); select(i); showMenu(e.clientX, e.clientY, stepMenu(i)); });
+  let t = null;
+  node.addEventListener("pointerdown", (e) => { if (e.pointerType !== "touch") return; t = setTimeout(() => { t = null; select(i); showMenu(e.clientX, e.clientY, stepMenu(i)); }, 500); });
+  for (const ev of ["pointerup", "pointercancel", "pointermove"]) node.addEventListener(ev, () => { if (t) { clearTimeout(t); t = null; } });
+}
+function openStageMenu(cx, cy, local, who) {
+  if (readonly()) return showMenu(cx, cy, [{ head: "Recorded game scene" }, { label: "Copy this scene to edit it", run: copyScene }]);
+  const [x, z] = snapPt(...S.viewport.unP(...local));
+  const others = (w) => S.scene.cast.filter((c) => c !== w);
+  if (who) return showMenu(cx, cy, [{ head: castInfo(who).name },
+    { label: "Walk to... (tap the stage)", run: () => { S.armWalk = who; $("#stage").classList.add("arming"); renderStage(); } },
+    { label: "Face", sub: () => others(who).map((o) => ({ label: castInfo(o).name, run: () => {
+      commit((sc) => sc.steps.splice(S.sel + 1, 0, { op: "face", who, toward: o })); select(S.sel + 1); } })) },
+    { label: "Place... (tap the stage)", run: () => { S.arm = who; $("#stage").classList.add("arming"); renderStage(); } }]);
+  showMenu(cx, cy, [{ head: "Here: " + x + ", " + z },
+    { label: "Place here", sub: () => S.scene.cast.map((c) => ({ label: castInfo(c).name, run: () => insertPlace(c, x, z) })) },
+    { label: "Walk here", sub: () => S.scene.cast.map((c) => ({ label: castInfo(c).name, run: () => addWalk(c, x, z) })) },
+    { label: "New camera here", run: () => newShot([x, z]) }]);
+}
+
+// ---------- scenes and maps ----------
+async function openScene(id) {
+  if (id === S.sceneId) return;
+  const sc = id === "demo" && localStorage.getItem("sceneStudio.scene") ? JSON.parse(localStorage.getItem("sceneStudio.scene")) : await api("scene/" + id);
+  if (!sc) return toast("Scene " + id + " not found");
+  await loadScene(sc, id);
+}
+async function loadScene(sc, id) {
+  S.sceneId = id; S.scene = sc; S.undo = []; S.redo = []; S.sel = 0; S.sub = null; S.check = null;
+  S.cat = (await api("catalog/" + sc.map)) || stubCatalog(sc.map);
+  V.pan = [0, 0]; V.zoom = 1;
+  changed();
+}
+function stubCatalog(map) {
+  return { map, title: "map " + map, stub: true, cast: {}, shots: {}, hooks: {}, triggers: [], bounds: { x: [-2000, 2000], z: [-2000, 2000] }, geometry: {} };
+}
+function copyScene() {
+  const sc = clone(S.scene);
+  sc.title = "Copy of " + sc.title.replace(/^Game: /, ""); sc.readonly = false; delete sc.source;
+  sc.hook = Object.keys(S.cat.hooks || {})[0] || null;
+  sc.steps = sc.steps.filter((s) => s.op !== "call").map((s) => { delete s.game; return s; });
+  S.scene = sc; S.sceneId = "demo"; S.undo = []; S.redo = [];
+  toast("Copied. Game calls were left out; lines need a speaker and your own text.");
+  changed();
+}
+async function openMapDialog() {
+  if (!S.allMaps) S.allMaps = (await api("maps")) || [];
+  const d = $("#mapDialog"), grid = $("#mapGrid");
+  const draw = () => {
+    grid.textContent = "";
+    const q = $("#mapFilter").value.trim().toLowerCase(), catOnly = $("#mapCatOnly").checked;
+    const list = S.allMaps.filter((m) => (!catOnly || m.catalogue) && (!q || (m.map + " " + (m.class || "") + " " + (m.title || "")).toLowerCase().includes(q)));
+    for (const m of list) {
+      const thumb = el("div", { class: "thumb" }, m.thumb ? el("img", { src: m.thumb, loading: "lazy", alt: "" }) : el("div", { class: "none" }, "no picture"));
+      grid.append(el("button", { class: "mapTile" + (m.map === S.scene.map ? " on" : ""), title: m.title || "", onclick: () => pickMap(m) },
+        thumb, el("div", { class: "cap" }, el("span", {}, m.map), m.catalogue ? el("span", { class: "badge2" }, "catalogue") : null,
+          el("span", { class: "sub" }, m.class || ""))));
+    }
+    $("#mapNote").textContent = list.length + " of " + S.allMaps.length + " maps." + (S.allMaps.some((m) => m.thumb) ? " Pictures: the map's contact sheet, last tile (tof-re assets/maps)." : " No pictures here: start the local server with --maps-dir to see them.");
+  };
+  $("#mapFilter").oninput = draw; $("#mapCatOnly").onchange = draw;
+  draw(); d.showModal();
+}
+async function pickMap(m) {
+  $("#mapDialog").close();
+  if (m.map === S.scene.map) return;
+  if (!confirm("Start a new scene on map " + m.map + "? Your current scene stays saved only if you Export it.")) return;
+  const cat = await api("catalog/" + m.map);
+  const sc = { format: "tof-scene 0", title: "New scene on " + m.map, map: m.map, hook: cat ? Object.keys(cat.hooks)[0] || null : null,
+    cast: cat ? Object.keys(cat.cast) : [], shots: {}, steps: [] };
+  await loadScene(sc, "demo");
+  if (!cat) toast("Map " + m.map + " has no catalogue yet: no cast, shots or hooks, and Build will refuse it.");
 }
 function exportScene() {
   const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(S.scene, null, 2)], { type: "application/json" })),
@@ -689,30 +913,34 @@ function setMobileTab(tab) {
 }
 
 async function init() {
-  S.maps = await api("maps");
   const saved = localStorage.getItem("sceneStudio.scene");
   S.scene = saved ? JSON.parse(saved) : await api("demo");
-  S.cat = await api("catalog/" + S.scene.map);
-  for (const [k, v] of Object.entries(KINDS)) $("#addKind").append(el("option", { value: k }, v.label));
+  S.cat = (await api("catalog/" + S.scene.map)) || stubCatalog(S.scene.map);
+  S.scenes = (await api("scenes")) || [];
   $("#sceneTitle").addEventListener("change", (e) => commit((sc) => (sc.title = e.target.value)));
   $("#undoBtn").onclick = undo; $("#redoBtn").onclick = redo;
   $("#buildBtn").onclick = () => postStub("build", "Build");
   $("#previewBtn").onclick = () => postStub("preview", "Preview");
   $("#prevStep").onclick = () => select(Math.max(0, S.sel - 1));
   $("#nextStep").onclick = () => select(Math.min(S.scene.steps.length - 1, S.sel + 1));
-  $("#playBtn").onclick = play; $("#addStep").onclick = addStep; $("#delStep").onclick = del;
-  $("#moveLeft").onclick = () => move(-1); $("#moveRight").onclick = () => move(1);
+  $("#playBtn").onclick = play;
+  $("#addStep").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect();
+    if (readonly()) return showMenu(r.left, r.top, stepMenu(S.sel));
+    showMenu(r.left, r.bottom + 4, [{ head: "Add after step " + (S.sel + 1) }, ...kindItems(() => S.sel + 1)()]); };
+  $("#copyScene").onclick = copyScene;
+  $("#pickMap").onclick = openMapDialog; $("#mapClose").onclick = () => $("#mapDialog").close();
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#ctxMenu")) hideMenu(); });
   stagePointer();
   $("#newShot").onclick = newShot; $("#exportBtn").onclick = exportScene;
   $("#importFile").onchange = (e) => e.target.files[0] && importScene(e.target.files[0]);
-  $("#resetBtn").onclick = async () => { localStorage.removeItem("sceneStudio.scene"); S.scene = await api("demo"); S.undo = []; S.redo = []; S.sel = 0; changed(); };
+  $("#resetBtn").onclick = async () => { localStorage.removeItem("sceneStudio.scene"); await loadScene(await api("demo"), "demo"); };
   document.querySelectorAll("#center .tabs button[data-view]").forEach((b) => b.onclick = () => setView(b.dataset.view));
-  $("#rotL").onclick = () => { V.rot = (V.rot + 270) % 360; renderStage(); };
-  $("#rotR").onclick = () => { V.rot = (V.rot + 90) % 360; renderStage(); };
+  $("#rotL").onclick = () => turn(-45);
+  $("#rotR").onclick = () => turn(45);
   $("#isoBtn").onclick = () => { V.iso = true; $("#isoBtn").classList.add("on"); $("#topBtn").classList.remove("on"); renderStage(); };
   $("#topBtn").onclick = () => { V.iso = false; $("#topBtn").classList.add("on"); $("#isoBtn").classList.remove("on"); renderStage(); };
-  $("#zoomIn").onclick = () => { V.zoom = Math.min(6, V.zoom * 1.25); renderStage(); };
-  $("#zoomOut").onclick = () => { V.zoom = Math.max(.3, V.zoom / 1.25); renderStage(); };
+  $("#zoomIn").onclick = () => zoomAt(1.25);
+  $("#zoomOut").onclick = () => zoomAt(1 / 1.25);
   $("#fitBtn").onclick = () => { V.zoom = 1; V.pan = [0, 0]; renderStage(); };
   document.querySelectorAll("#layers input[data-layer]").forEach((c) => c.onchange = () => { V.layers[c.dataset.layer] = c.checked; renderStage(); });
   $("#modeStill").onclick = () => { S.gameMode = "still"; $("#modeStill").classList.add("on"); $("#modeLive").classList.remove("on"); renderGame(); };
@@ -727,12 +955,15 @@ async function init() {
     $("#props").hidden = b.dataset.insp !== "props"; $("#script").hidden = b.dataset.insp !== "script"; });
   document.querySelectorAll("#mobileTabs button").forEach((b) => b.onclick = () => setMobileTab(b.dataset.go));
   document.addEventListener("keydown", (e) => {
-    if (e.target.matches("input, textarea, select")) return;
+    if (e.target.matches && e.target.matches("input, textarea, select")) return;
+    if (e.key === "Escape") { hideMenu(); S.arm = S.armWalk = null; $("#stage").classList.remove("arming"); return renderStage(); }
     if (e.ctrlKey && e.key === "z") { e.preventDefault(); undo(); }
     else if (e.ctrlKey && (e.key === "y" || (e.shiftKey && e.key === "Z"))) { e.preventDefault(); redo(); }
-    else if (e.key === "ArrowRight") select(Math.min(S.scene.steps.length - 1, S.sel + 1));
-    else if (e.key === "ArrowLeft") select(Math.max(0, S.sel - 1));
-    else if (e.key === "Delete") del();
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); turn((e.key === "ArrowRight" ? 1 : -1) * (e.repeat ? 15 : 45)); }
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); zoomAt(e.key === "ArrowUp" ? 1.15 : 1 / 1.15); }
+    else if (e.key === "]") select(Math.min(S.scene.steps.length - 1, S.sel + 1));
+    else if (e.key === "[") select(Math.max(0, S.sel - 1));
+    else if (e.key === "Delete" && !readonly()) del();
   });
   window.addEventListener("resize", () => { renderStage(); renderTimeline(); });
   document.body.dataset.tab = "stage";

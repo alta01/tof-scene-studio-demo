@@ -155,4 +155,33 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 #hookPick { width: 100%; margin-top: 4px; }
 .castbtn { margin-left: 6px; }
 
+/* ---- round 2: read-only game scenes, context menu, map picker ---- */
+#roBanner { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--warn); }
+.tlcol .at { color: var(--muted); font-size: 10px; display: block; }
+.tlcell.inferred { border-style: dashed !important; background: repeating-linear-gradient(135deg, var(--panel2) 0 6px, #262a31 6px 12px); }
+.tlcell.call { color: var(--muted); font-style: italic; }
+.card .at { color: var(--muted); font-size: 11px; float: right; }
+#ctxMenu { position: fixed; z-index: 50; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 4px 0; min-width: 190px; max-height: 70vh; overflow: auto; box-shadow: 0 6px 24px rgba(0, 0, 0, .5); }
+#ctxMenu .item { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 7px 14px; }
+#ctxMenu .item:hover { background: var(--line); }
+#ctxMenu .item.danger { color: var(--err); }
+#ctxMenu .item:disabled { color: var(--muted); cursor: default; background: none; }
+#ctxMenu .head { font-size: 11px; color: var(--muted); padding: 4px 14px; text-transform: uppercase; letter-spacing: .05em; }
+#ctxMenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+dialog.wide { width: min(1100px, 96vw); max-height: 90vh; }
+#mapGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px;
+  max-height: 70vh; overflow: auto; }
+.mapTile { border: 1px solid var(--line); border-radius: 6px; padding: 0; overflow: hidden; text-align: left; background: var(--panel2); }
+.mapTile:hover { border-color: var(--accent); }
+.mapTile.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.mapTile .thumb { aspect-ratio: 517 / 214; overflow: hidden; position: relative; background: #000; }
+.mapTile .thumb img { position: absolute; width: 200%; height: 200%; left: -100%; top: -100%; }
+.mapTile .thumb .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; }
+.mapTile .cap { padding: 4px 8px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.mapTile .cap .sub { color: var(--muted); margin-left: auto; font-size: 11px; }
+.mapTile .badge2 { font-size: 10px; color: var(--ok); border: 1px solid var(--ok); border-radius: 8px; padding: 0 5px; }
+#sceneList li { cursor: pointer; } #sceneList li:hover { background: var(--panel2); }
+#mapList li { cursor: pointer; }
+
 [hidden] { display: none !important; }
