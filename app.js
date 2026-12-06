@@ -36,7 +36,7 @@ const KINDS = {
   face:     { label: "Face",        track: "who",    blank: () => ({ op: "face", who: S.scene.cast[0], toward: S.scene.cast[1] }) },
   walk:     { label: "Walk",        track: "who",    blank: () => ({ op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 }) },
   say:      { label: "Say",         track: "Text",   blank: () => ({ op: "say", who: S.scene.cast[0], text: "New line." }) },
-  together: { label: "Together",    track: "multi",  blank: () => ({ op: "together", steps: [
+  together: { label: "At the same time", track: "multi",  blank: () => ({ op: "together", steps: [
     { op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 }, { op: "walk", who: S.scene.cast[1], x: 1500, z: -1600 }] }) },
   restore:  { label: "Restore",     track: "multi",  blank: () => ({ op: "restore", who: [...S.scene.cast] }) },
   call:     { label: "Game call",   track: "Game",   blank: null },   // recorded game scenes only: a native not read yet
@@ -66,10 +66,10 @@ function summary(st) {
     case "place": return "Place " + n(st.who);
     case "face": return n(st.who) + " faces " + (st.toward ? n(st.toward) : st.angle);
     case "walk": return n(st.who) + " walks";
-    case "say": return st.who ? n(st.who) + ": " + st.text.replace(/\|/g, " ")
+    case "say": return st.who ? n(st.who) + ": " + (st.text ? st.text.replace(/\|/g, " ") : "line " + st.line + " (game text not shown)")
       : "Line " + st.line + " (window " + st.window + ", game text not shown)";
     case "call": return st.text;
-    case "together": return "Together: " + st.steps.map(summary).join(" + ");
+    case "together": return "At the same time: " + st.steps.map(summary).join(" + ");
     case "restore": return "Restore " + st.who.map(n).join(", ");
   }
   return st.op;
@@ -102,6 +102,167 @@ function simulate(upto) {
   return { pose, shot, screen };
 }
 
+// Time view of the timeline: a ruler in frames (m:ss labels), one row per track, each step a clip as wide as it lasts;
+// instant steps are diamonds, stacked with a count where several share a frame. A red playhead marks S.time.
+function renderTimeTimeline(grid) {
+  const tm = timing(), steps = S.scene.steps, rows = trackRows();
+  const scroll = $("#tlScroll"), avail = Math.max(200, (scroll.clientWidth || 900) - 120);
+  const fit = avail / Math.max(tm.total, 1);
+  const ppf = fit * (S.tlZoom || 1), x = (f) => 90 + f * ppf;
+  grid.className = "tlTime"; grid.style.gridTemplateColumns = ""; grid.style.width = (x(tm.total) + 40) + "px";
+  const ruler = el("div", { class: "ruler" });
+  const nice = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200];
+  const stepF = nice.find((n) => n * ppf >= 14) || 7200, major = nice.find((n) => n >= stepF * 5 && n * ppf >= 70) || stepF * 5;
+  for (let f = 0; f <= tm.total; f += stepF) {
+    const t = el("div", { class: "tick" + (f % major === 0 ? " major" : ""), style: "left:" + x(f) + "px" });
+    if (f % major === 0) t.append(el("span", {}, clock(f)));
+    ruler.append(t);
+  }
+  const toFrame = (ev) => (ev.clientX - ruler.getBoundingClientRect().left - 90) / ppf;
+  ruler.addEventListener("pointerdown", (ev) => {
+    try { ruler.setPointerCapture(ev.pointerId); } catch (e) { /* harness */ }
+    setTime(toFrame(ev), tm);
+    const mv = (e) => setTime(toFrame(e), tm);
+    const upp = () => { ruler.removeEventListener("pointermove", mv); ruler.removeEventListener("pointerup", upp); };
+    ruler.addEventListener("pointermove", mv); ruler.addEventListener("pointerup", upp);
+  });
+  grid.append(ruler);
+  for (const r of rows) {
+    const isCast = S.scene.cast.includes(r);
+    const row = el("div", { class: "row" }, el("div", { class: "tlhead" }, isCast ? el("span", { class: "dot", style: "background:" + castInfo(r).color }) : null, isCast ? castInfo(r).name : r));
+    const color = isCast ? castInfo(r).color : r === "Camera" ? "#7aa2f7" : r === "Screen" ? "#8b919b" : r === "Game" ? "#5d636d" : "#b48ead";
+    const stacks = {};
+    steps.forEach((st, i) => {
+      if (!tracksOf(st).includes(r)) return;
+      const sub = st.op === "together" ? st.steps.findIndex((s) => s.who === r) : -1;
+      const label = sub >= 0 ? summary(st.steps[sub]) : summary(st);
+      const w = tm.lens[i] * ppf, bad = sub >= 0 ? problemsFor(i, sub).length : problemsFor(i).length;
+      const tip = label + "\n@" + clock(tm.starts[i]) + (tm.lens[i] ? ", " + (tm.lens[i] / FPS).toFixed(2) + " s (" + tm.lens[i] + " frames" + (tm.est[i] ? ", estimated" : "") + ")" : ", instant")
+        + (st.game ? "\nvideo frame " + st.game.at + ", " + st.game.status + ", " + st.game.calls : "");
+      const sel = i === S.sel;
+      let node;
+      if (w >= 8) {
+        node = el("div", { class: "clip" + (sel ? " sel" : "") + (tm.est[i] ? " est" : "") + (st.game && st.game.status === "inferred" ? " inferred" : "") + (st.op === "call" ? " call" : "") + (bad ? " bad" : ""),
+          style: "left:" + x(tm.starts[i]) + "px;width:" + Math.max(8, w - 2) + "px;border-left:3px solid " + color, title: tip }, label);
+      } else {
+        const key = Math.round(x(tm.starts[i]) / 8);
+        if (stacks[key]) { stacks[key].n++; stacks[key].b.textContent = "×" + stacks[key].n; stacks[key].node.title += "\n\n" + tip; if (sel) stacks[key].node.classList.add("sel"); return; }
+        const b = el("b", {});
+        node = el("div", { class: "mark" + (sel ? " sel" : ""), style: "left:" + (x(tm.starts[i]) - 6) + "px;background:" + color, title: tip }, b);
+        stacks[key] = { n: 1, b, node };
+      }
+      node.addEventListener("click", () => select(i, sub >= 0 ? sub : null));
+      stepMenuOn(node, i);
+      row.append(node);
+    });
+    grid.append(row);
+  }
+  grid.append(el("div", { class: "playhead", style: "left:" + x(S.time) + "px" }));
+  // Keep the playhead in view while playing or scrubbing.
+  const px = x(S.time);
+  if (px < scroll.scrollLeft + 90 || px > scroll.scrollLeft + scroll.clientWidth - 30) scroll.scrollLeft = Math.max(0, px - scroll.clientWidth / 2);
+}
+function renderClock() {
+  const tm = timing();
+  const f = Math.round(S.time);
+  const rec = readonly() && S.scene.steps[0] && S.scene.steps[0].game;
+  $("#stepInfo").textContent = clock(f) + " / " + clock(tm.total) + "  (frame " + f + " of " + tm.total + (rec ? ", video frame " + (tm.t0 + f) : "") + ")  step " + (S.sel + 1) + " of " + S.scene.steps.length;
+  const sc = $("#scrub"); sc.max = tm.total; sc.value = f;
+  $("#scrubTime").textContent = clock(f) + " / " + clock(tm.total);
+  const pip = $("#pip"), fr = rec ? recordedFrame(tm.t0 + f) : null;
+  pip.hidden = !(fr && V.layers.pip !== false && S.view === "stage");
+  if (fr) { const src = "/frames/v" + fr + ".png"; if (pip.getAttribute("src") !== src) pip.src = src; }
+  if (S.view === "game") renderGame();
+}
+// The nearest recorded frame at or before video frame v (the local --frames-dir), or null.
+function recordedFrame(v) {
+  const fs = S.frames || [];
+  let lo = 0, hi = fs.length - 1, best = null;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (fs[m] <= v) { best = fs[m]; lo = m + 1; } else hi = m - 1; }
+  return best;
+}
+
+// ---------- time: when each step runs and what the scene looks like at frame t ----------
+// Recorded scenes carry the real video frame of every step (60 per second). User scenes are estimated: wait/fade/flash
+// from their frames, a walk from its distance and an assumed speed, a line from its pages and an assumed reading time
+// (as if the player presses at once). The two assumptions live in the browser (Timing popover), not in the scene.
+const FPS = 60;
+const TIMING = Object.assign({ walk: 12, line: 60 }, JSON.parse(localStorage.getItem("sceneStudio.timing") || "{}"));
+const pages = (text) => Math.max(1, Math.ceil(((text || "").split("|").length) / 2));
+
+function timing() {
+  const steps = S.scene.steps;
+  if (readonly() && steps.length && steps[0].game) {
+    const t0 = steps[0].game.at;
+    const starts = steps.map((s) => s.game.at - t0);
+    const lens = steps.map((s, i) => (i + 1 < steps.length ? steps[i + 1].game.at - s.game.at : 30));
+    return { starts, lens, est: steps.map(() => false), total: starts[starts.length - 1] + lens[lens.length - 1], t0 };
+  }
+  const pos = {};
+  for (const c of S.scene.cast) { const s = castInfo(c).start; if (s) pos[c] = { x: s.x, z: s.z }; }
+  const lenOf = (st) => {
+    switch (st.op) {
+      case "wait": return [st.frames || 0, false];
+      case "fade": case "flash": return [st.time || 0, false];
+      case "say": return [pages(st.text) * TIMING.line, true];
+      case "walk": {
+        const p = pos[st.who], d = p ? Math.hypot(st.x - p.x, st.z - p.z) : 0;
+        pos[st.who] = { x: st.x, z: st.z };
+        return [Math.max(1, Math.round(d / TIMING.walk)), true];
+      }
+      case "place": pos[st.who] = { x: st.x, z: st.z }; return [0, false];
+      case "restore":
+        for (const w of st.who) { const s = castInfo(w).start; if (s) pos[w] = { x: s.x, z: s.z }; }
+        return [0, false];
+      case "together": {
+        const parts = st.steps.map(lenOf);
+        return [Math.max(0, ...parts.map((p) => p[0])), parts.some((p) => p[1])];
+      }
+      default: return [0, false];
+    }
+  };
+  const starts = [], lens = [], est = [];
+  let t = 0;
+  for (const st of steps) { const [len, e] = lenOf(st); starts.push(t); lens.push(len); est.push(e); t += len; }
+  return { starts, lens, est, total: t, t0: 0 };
+}
+// Index of the step running at frame t: the last one that has started.
+function stepAt(t, tm = timing()) {
+  let i = 0;
+  for (let j = 0; j < tm.starts.length; j++) if (tm.starts[j] <= t) i = j;
+  return i;
+}
+// The scene at frame t: actors (part-way along walks), camera, screen fade level, the line on screen.
+function poseAt(t, tm = timing()) {
+  const pose = {};
+  for (const c of S.scene.cast) { const s = castInfo(c).start; if (s) pose[c] = { x: s.x, z: s.z, faces: null }; }
+  let shot = "opening", screen = { colour: "black", level: 0 }, line = null, move = null;
+  const at = (who) => (pose[who] = pose[who] || { x: 0, z: 0, faces: null });
+  const apply = (st, f) => {               // f: fraction of the step done, 0..1
+    if (st.op === "cut") { shot = st.shot; move = null; }
+    else if (st.op === "call" && st.move) move = st.move;
+    else if (st.op === "fade") screen = { colour: st.colour || "black", level: st.dir === "out" ? f : 1 - f };
+    else if (st.op === "flash") screen = { colour: f < .5 ? "white" : "black", level: 1 };
+    else if (st.op === "place") Object.assign(at(st.who), { x: st.x, z: st.z });
+    else if (st.op === "walk" && pose[st.who]) {
+      const p = pose[st.who];
+      if (f >= 1) Object.assign(p, { x: st.x, z: st.z });
+      else Object.assign(p, { x: p.x + (st.x - p.x) * f, z: p.z + (st.z - p.z) * f, walking: { x: st.x, z: st.z } });
+    } else if (st.op === "face" && pose[st.who]) pose[st.who].faces = st.toward || null;
+    else if (st.op === "restore") for (const w of st.who) { const s = castInfo(w).start; if (s && pose[w]) Object.assign(pose[w], { x: s.x, z: s.z, faces: null }); }
+    else if (st.op === "together") st.steps.forEach((s) => apply(s, f));
+  };
+  S.scene.steps.forEach((st, i) => {
+    const s0 = tm.starts[i], len = tm.lens[i];
+    if (s0 > t) return;
+    const f = len > 0 ? Math.min(1, (t - s0) / len) : 1;
+    if (st.op === "say") { if (t < s0 + len) line = st; else if (line === st) line = null; return; }
+    apply(st, f);
+  });
+  return { pose, shot, screen, line, move };
+}
+const clock = (f) => { const s = f / FPS, m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
+
 // ---------- persistence, undo, check ----------
 function commit(mutator) {
   if (readonly()) { toast("This scene was recorded from the game and is read only. Copy it to a new scene to edit."); return renderStage(); }
@@ -111,9 +272,11 @@ function commit(mutator) {
   changed();
 }
 function changed() {
+  if (S.time === undefined) S.time = 0;
   if (!readonly()) localStorage.setItem("sceneStudio.scene", JSON.stringify(S.scene));
   S.sel = Math.max(0, Math.min(S.sel, S.scene.steps.length - 1));
   render();
+  renderClock();
   scheduleCheck();
 }
 function undo() { if (!S.undo.length) return; S.redo.push(JSON.stringify(S.scene)); S.scene = JSON.parse(S.undo.pop()); changed(); }
@@ -138,6 +301,7 @@ function render() {
   const hook = (S.cat.hooks || {})[S.scene.hook];
   $("#mapHook").textContent = "map " + S.scene.map + " - " + (readonly() ? "recorded game cutscene" : hook ? hook.label : S.scene.hook || "no hook yet");
   $("#roBanner").hidden = !readonly();
+  $("#nextPart").hidden = !S.scene.next;
   $("#sceneTitle").readOnly = readonly();
   renderLibrary(); renderStage(); renderTimeline(); renderProps(); renderScript(); renderStatus();
 }
@@ -172,15 +336,32 @@ function renderLibrary() {
     cl.append(el("li", {}, el("span", { class: "dot", style: "background:" + i.color }), i.name,
       el("span", { class: "sub" }, i.verified ? "verified" : "unverified")));
   }
+  // Shots: the scene's own cameras first, then the game's folded away. Each shows where it is used on the clock.
+  // Hover: drawn ghosted on the stage. Click: with a camera cut selected, use it there; otherwise jump to its first use.
   const sl = $("#shotList"); sl.textContent = "";
-  const names = [...Object.keys(S.cat.shots), ...Object.keys(S.scene.shots)];
-  for (const name of names) {
-    const sh = shotOf(name);
-    const li = el("li", { class: cur() && cur().op === "cut" && cur().shot === name ? "on" : "",
-      title: cur() && cur().op === "cut" ? "Use this shot in the selected camera cut" : "",
-      onclick: () => { if (cur() && cur().op === "cut" && cur().shot !== name) commit(() => { cur().shot = name; }); } },
-      name, el("span", { class: "sub" }, sh.game ? (sh.eye ? "game" : "game, position unknown") : "eye " + sh.eye[0] + ", " + sh.eye[2]));
-    sl.append(li);
+  const tm = timing(), uses = {};
+  S.scene.steps.forEach((st, i) => { if (st.op === "cut") (uses[st.shot] = uses[st.shot] || []).push(i); });
+  const shotRow = (name) => {
+    const editCut = cur() && cur().op === "cut" && !readonly();
+    const u = uses[name] || [];
+    return el("li", { class: cur() && cur().op === "cut" && cur().shot === name ? "on" : "",
+      title: editCut ? "Use this shot in the selected camera cut" : u.length ? "Jump to where it is used" : "Not used in this scene",
+      onmouseenter: () => { S.hoverShot = name; renderStage(); }, onmouseleave: () => { S.hoverShot = null; renderStage(); },
+      onclick: () => {
+        if (editCut) { if (cur().shot !== name) commit(() => { cur().shot = name; }); }
+        else if (u.length) select(u[0]);
+      } },
+      name, el("span", { class: "uses" }, u.length ? u.slice(0, 3).map((i) => clock(tm.starts[i])).join(", ") + (u.length > 3 ? " +" + (u.length - 3) : "") : "unused"));
+  };
+  for (const name of Object.keys(S.scene.shots)) sl.append(shotRow(name));
+  const game = Object.keys(S.cat.shots || {});
+  if (game.length) {
+    const box = el("details", { open: readonly() || !Object.keys(S.scene.shots).length ? "" : null },
+      el("summary", {}, "Game cameras (" + game.length + ")"));
+    const inner = el("ul", { class: "list" });
+    for (const name of game) inner.append(shotRow(name));
+    box.append(inner);
+    sl.append(el("li", { style: "display:block;padding:0" }, box));
   }
   castPlaceButtons();
 }
@@ -243,15 +424,18 @@ function renderStage() {
       world.append(im);
     } else if (geo.floor) world.append(poly(geo.floor, { fill: "#20242b", stroke: "#3a404a", "stroke-width": 1 }));
   }
+  // Grid: labels every `major` units (about ten across the map), lines every major / 5.
+  const span = Math.max(b.x1 - b.x0, b.z1 - b.z0);
+  const major = [500, 1000, 2000, 5000, 10000].find((m) => span / m <= 12) || 10000, minor = major / 5;
   if (V.layers.grid) {
-    for (let x = Math.ceil(b.x0 / 100) * 100; x <= b.x1; x += 100) world.append(svg("line", { x1: x, y1: b.z0, x2: x, y2: b.z1, stroke: x % 500 ? "#262a31" : "#353b45", ...ns }));
-    for (let z = Math.ceil(b.z0 / 100) * 100; z <= b.z1; z += 100) world.append(svg("line", { x1: b.x0, y1: z, x2: b.x1, y2: z, stroke: z % 500 ? "#262a31" : "#353b45", ...ns }));
+    for (let x = Math.ceil(b.x0 / minor) * minor; x <= b.x1; x += minor) world.append(svg("line", { x1: x, y1: b.z0, x2: x, y2: b.z1, stroke: x % major ? "#262a31" : "#353b45", ...ns }));
+    for (let z = Math.ceil(b.z0 / minor) * minor; z <= b.z1; z += minor) world.append(svg("line", { x1: b.x0, y1: z, x2: b.x1, y2: z, stroke: z % major ? "#262a31" : "#353b45", ...ns }));
   }
   // Labels and everything upright are drawn in screen space so text never skews.
   const label = (x, y, text, attrs = {}) => { const t = svg("text", { x, y, fill: "#d7dae0", "font-size": 12, ...attrs }); t.textContent = text; g.append(t); return t; };
   if (V.layers.grid) {
-    for (let x = Math.ceil(b.x0 / 500) * 500; x <= b.x1; x += 500) { const [sx, sy] = P(x, b.z0); label(sx, sy + 14, "x " + x, { fill: "#5d636d", "font-size": 10, "text-anchor": "middle" }); }
-    for (let z = Math.ceil(b.z0 / 500) * 500; z <= b.z1; z += 500) { const [sx, sy] = P(b.x0, z); label(sx - 4, sy, "z " + z, { fill: "#5d636d", "font-size": 10, "text-anchor": "end" }); }
+    for (let x = Math.ceil(b.x0 / major) * major; x <= b.x1; x += major) { const [sx, sy] = P(x, b.z0); label(sx, sy + 14, "x " + x, { fill: "#5d636d", "font-size": 10, "text-anchor": "middle" }); }
+    for (let z = Math.ceil(b.z0 / major) * major; z <= b.z1; z += major) { const [sx, sy] = P(b.x0, z); label(sx - 4, sy, "z " + z, { fill: "#5d636d", "font-size": 10, "text-anchor": "end" }); }
   }
   // Colliders: footprint plus raised outline in iso, so their height reads.
   const hitBy = new Set((S.check ? S.check.warnings : []).filter((w) => w.collider).map((w) => w.collider));
@@ -268,19 +452,34 @@ function renderStage() {
     label(cx, cy - 4, c.name, { fill: col, "font-size": 10, "text-anchor": "middle" });
   }
 
-  const sim = simulate(S.sel);
+  // The scene at the playhead; the selected step's walk paths come from the step view (start -> target).
+  const sim = poseAt(S.time), selSim = simulate(S.sel);
+  for (const [n, p] of Object.entries(sim.pose)) {
+    const q = selSim.pose[n];
+    if (q && q.from) { p.from = q.from; p.target = { x: q.x, z: q.z }; }
+  }
   const dragging = S.drag && S.drag.moved ? S.drag : null;
   // Paths of the selected step (walks), red when they run into a collider.
   const badWho = new Set((S.check ? S.check.warnings : []).filter((w) => w.collider && w.step && w.step[0] === S.sel).map((w) => w.who));
   if (V.layers.paths) for (const [name, p] of Object.entries(sim.pose)) if (p.from) {
     const info = castInfo(name), [fx, fy] = P(p.from.x, p.from.z);
-    const end = dragging && dragging.kind === "actor" && dragging.who === name ? dragging : p;
+    const end = dragging && dragging.kind === "actor" && dragging.who === name ? dragging : (p.target || p);
     const [x, y] = P(end.x, end.z);
     g.append(svg("line", { x1: fx, y1: fy, x2: x, y2: y, stroke: badWho.has(name) ? "#e5534b" : info.color, "stroke-width": 2.5, "stroke-dasharray": "7 5" }));
     g.append(svg("circle", { cx: fx, cy: fy, r: 4, fill: "none", stroke: info.color }));
   }
-  // Camera: eye raised to its height with a stem, line to the look-at point.
-  const sh = shotOf(sim.shot);
+  // Camera: eye raised to its height with a stem, line to the look-at point. A recorded camera move shows its target.
+  const base = shotOf(sim.shot);
+  const sh = base && sim.move ? { ...base, eye: sim.move.eye || base.eye, look: sim.move.look || base.look } : base;
+  if (V.layers.camera && S.hoverShot && S.hoverShot !== sim.shot) {     // a shot hovered in the library, ghosted
+    const gs = shotOf(S.hoverShot);
+    if (gs && gs.eye) {
+      const [ex, ey] = P(gs.eye[0], gs.eye[2], gs.eye[1]), [lx, ly] = P(gs.look[0], gs.look[2], gs.look[1]);
+      g.append(svg("line", { x1: ex, y1: ey, x2: lx, y2: ly, stroke: "#7aa2f7", "stroke-opacity": .5, "stroke-dasharray": "2 3" }),
+        svg("circle", { cx: ex, cy: ey, r: 8, fill: "none", stroke: "#7aa2f7", "stroke-opacity": .7 }));
+      label(ex + 10, ey - 8, S.hoverShot, { fill: "#7aa2f7", "fill-opacity": .7, "font-size": 11 });
+    }
+  }
   if (V.layers.camera) {
     if (sh && sh.eye) {
       const eye = dragging && dragging.kind === "eye" ? [dragging.x, sh.eye[1], dragging.z] : sh.eye;
@@ -300,7 +499,7 @@ function renderStage() {
       const lookEl = svg("circle", { cx: lx, cy: ly, r: 6, fill: "#15171b", stroke: "#7aa2f7", "stroke-width": 2, class: editable ? "drag" : "" });
       if (editable) { eyeEl.dataset.drag = "eye"; lookEl.dataset.drag = "look"; }
       g.append(eyeEl, lookEl);
-      label(ex + 14, ey - 12, "camera: " + sim.shot + (sh.game ? " (game)" : ""), { fill: "#7aa2f7", "font-size": 11 });
+      label(ex + 14, ey - 12, "camera: " + sim.shot + (sh.game ? " (game)" : "") + (sim.move ? " moving" : ""), { fill: "#7aa2f7", "font-size": 11 });
     } else label(12, H - 12, "camera: " + sim.shot + " (game shot; position unknown)", { fill: "#7aa2f7", "font-size": 11 });
   }
   // Actors, sorted back to front by screen y, as upright markers with a ground shadow.
@@ -322,7 +521,21 @@ function renderStage() {
     g.append(body);
     label(x + 13, y - h + 4, info.name);
   }
-  if (sim.screen === "black") label(W - 12, 20, "screen: black", { fill: "#8b919b", "font-size": 11, "text-anchor": "end" });
+  // Screen fade: a veil over the stage at the fade level, and a note.
+  if (sim.screen.level > 0.01) {
+    g.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: sim.screen.colour === "white" ? "#fff" : "#000", "fill-opacity": (sim.screen.level * 0.55).toFixed(2), "pointer-events": "none" }));
+    label(W - 12, 20, "screen: " + sim.screen.colour + " " + Math.round(sim.screen.level * 100) + "%", { fill: "#d7dae0", "font-size": 11, "text-anchor": "end" });
+  }
+  // The line on screen at the playhead, as a message box.
+  if (sim.line) {
+    const who = sim.line.who ? castInfo(sim.line.who).name : null;
+    const text = sim.line.text ? sim.line.text.split("|") : ["line " + sim.line.line + " (game text not shown)"];
+    const bw = Math.min(W - 40, 420), bh = 22 + 16 * (text.length + (who ? 1 : 0)), bx = (W - bw) / 2, by = H - bh - 54;
+    g.append(svg("rect", { x: bx, y: by, width: bw, height: bh, rx: 6, fill: "#1b2a4a", "fill-opacity": .92, stroke: "#7aa2f7", "pointer-events": "none" }));
+    let ty = by + 22;
+    if (who) { label(bx + 14, ty, who, { fill: sim.line.who ? castInfo(sim.line.who).color : "#d7dae0", "font-weight": 600, "font-size": 13 }); ty += 16; }
+    text.forEach((l, k) => { label(bx + 14, ty, (who && sim.line.text ? (k ? " " : "“") : "") + l, { "font-size": 13 }); ty += 16; });
+  }
   // compass
   const [n0x, n0y] = P(b.x0, b.z0), [n1x, n1y] = P(b.x0, b.z0 + 300), dl = Math.hypot(n1x - n0x, n1y - n0y) || 1;
   const cxp = W - 34, cyp = H - 34;
@@ -473,13 +686,17 @@ function tracksOf(st) {
 function renderTimeline() {
   const grid = $("#tlGrid"); grid.textContent = "";
   const narrow = matchMedia("(max-width: 900px)").matches;
+  $("#tlZoom").hidden = narrow || S.tlMode === "steps";
+  if (!narrow && S.tlMode !== "steps") return renderTimeTimeline(grid);
+  grid.className = "";
   grid.classList.toggle("cards", narrow);
   const steps = S.scene.steps;
   if (narrow) {
+    const tmc = timing();
     steps.forEach((st, i) => {
       const bad = problemsFor(i).length;
       const card = el("div", { class: "card" + (i === S.sel ? " sel" : "") + (bad ? " bad" : "") + (crashRun() && crashRun().step[0] === i ? " crashed" : ""), onclick: () => select(i) },
-        st.game ? el("span", { class: "at" }, "@" + st.game.at + (st.game.status === "inferred" ? " inferred" : "")) : null,
+        el("span", { class: "at" }, "@" + clock(tmc.starts[i]) + " · " + (tmc.lens[i] / FPS).toFixed(1) + " s" + (st.game && st.game.status === "inferred" ? " inferred" : "")),
         el("div", {}, (i + 1) + ". " + summary(st)), el("div", { class: "meta" }, KINDS[st.op].label + " - " + estText(i)));
       stepMenuOn(card, i); grid.append(card);
     });
@@ -518,6 +735,7 @@ function estText(i) {
   const st = S.scene.steps[i], e = est(i);
   if (st.op === "call") return "game call, not editable";
   if (st.game && st.op === "wait") return st.frames + " video frames between calls in the trace";
+  if (st.game) return "recorded";
   if (st.op === "walk" || st.op === "together") return "until arrived";
   if (st.op === "say") return "until the player confirms";
   if (e === null || e === undefined) return "";
@@ -623,7 +841,8 @@ function renderGameProps(box, st) {
     kv("Natives", g.calls || "-"));
   if (st.op === "cut") { const sh = shotOf(st.shot); if (sh && sh.eye) add(kv("Eye (n038)", sh.eye.join(", ")), kv("Looks at (n036)", sh.look.join(", "))); }
   if (st.op === "wait") add(el("div", { class: "help" }, "A gap of " + st.frames + " video frames between calls in the trace, not a wait call."));
-  if (st.op === "say") add(el("div", { class: "help" }, "One message window. Which window belongs to which speaker is not confirmed; the game text is not copied here."));
+  if (st.op === "say") add(el("div", { class: "help" }, (st.who ? "Speaker read from the window's name label in the recorded frames (window " + st.window + ")."
+    : "One message window (" + st.window + "); its speaker is not identified yet.") + " The game text is not copied here."));
   add(el("div", { class: "help", style: "margin-top:12px" }, "Recorded from the game (native-call trace of the Rue opening). Copy it to a new scene to edit."));
 }
 function rulerText(text) {
@@ -665,6 +884,15 @@ function renderScript() { $("#script").textContent = sceneText(); }
 function renderGame() {
   const v = $("#gameView"); v.textContent = "";
   const st = cur();
+  const tm = timing(), rec = readonly() && S.scene.steps[0] && S.scene.steps[0].game;
+  $("#modeRec").hidden = !rec;
+  if (S.gameMode === "rec" && rec) {
+    const vf = tm.t0 + Math.round(S.time), fr = recordedFrame(vf);
+    $("#gameNote").textContent = "The game's own picture, recorded every half second and after every camera cut. Scrub the timeline to move through it.";
+    if (fr === null) return v.append(el("div", { class: "screen" }, el("div", {}, "No recorded frames here: start server.py with --frames-dir (local only; game pictures are never published).")));
+    return v.append(el("div", {}, el("img", { src: "/frames/v" + fr + ".png", alt: "recorded frame " + fr }),
+      el("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, "video frame " + fr + " (playhead at " + vf + ", " + clock(Math.round(S.time)) + " into this part)")));
+  }
   if (S.gameMode === "still") {
     $("#gameNote").textContent = "One game frame at the end of the selected step, rendered by r3 from the hook save state.";
     v.append(el("div", { class: "screen" }, el("div", {},
@@ -727,6 +955,7 @@ function setView(v) {
   document.querySelectorAll("#center .tabs button[data-view]").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
   $("#stageWrap").hidden = v !== "stage"; $("#gameWrap").hidden = v !== "game"; $("#runsWrap").hidden = v !== "runs";
   if (v === "stage") renderStage(); else if (v === "game") renderGame(); else { S.crashSeen = true; renderCrash(); renderRuns(); }
+  renderClock();
 }
 
 function openHookDialog() {
@@ -745,7 +974,7 @@ function openHookDialog() {
 
 function castPlaceButtons() {
   document.querySelectorAll("#castList li").forEach((li, i) => {
-    const who = S.scene.cast[i]; if (!who) return;
+    const who = S.scene.cast[i]; if (!who || !castInfo(who).start && who === "narration") return;
     li.draggable = true;
     li.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/actor", who));
     li.title = "Drag onto the stage, or press Place and tap the stage";
@@ -755,7 +984,19 @@ function castPlaceButtons() {
 }
 
 // ---------- actions ----------
-function select(i, sub = null) { S.sel = i; S.sub = sub; renderLibrary(); renderStage(); renderTimeline(); renderProps(); }
+function select(i, sub = null) {
+  S.sel = i; S.sub = sub;
+  const tm = timing();
+  if (tm.starts.length) S.time = tm.starts[Math.max(0, Math.min(i, tm.starts.length - 1))];
+  renderLibrary(); renderStage(); renderTimeline(); renderProps(); renderClock();
+}
+// Move the playhead to frame t: the step running then becomes the selected one.
+function setTime(t, tm = timing()) {
+  S.time = Math.max(0, Math.min(Math.round(t), tm.total));
+  const i = stepAt(S.time, tm);
+  if (i !== S.sel) { S.sel = i; S.sub = null; renderLibrary(); renderProps(); }
+  renderStage(); renderTimeline(); renderClock();
+}
 function addAt(at, kind) {
   if (readonly()) return commit(() => {});
   commit((sc) => { sc.steps.splice(at, 0, KINDS[kind].blank()); });
@@ -772,10 +1013,18 @@ function move(d) {
   select(j);
 }
 function del() { if (!S.scene.steps.length) return; commit((sc) => sc.steps.splice(S.sel, 1)); select(Math.min(S.sel, S.scene.steps.length - 1)); }
+// Play in real time (60 frames a second, times the speed) from the playhead; stops at the end.
 function play() {
-  if (S.playing) { clearInterval(S.playing); S.playing = null; $("#playBtn").textContent = "Play"; return; }
-  $("#playBtn").textContent = "Stop"; select(0);
-  S.playing = setInterval(() => { if (S.sel >= S.scene.steps.length - 1) return play(); select(S.sel + 1); }, 900);
+  if (S.playing) { clearInterval(S.playing); S.playing = null; document.querySelectorAll(".playBtn").forEach((b) => (b.textContent = "Play")); return; }
+  const tm = timing();
+  if (S.time >= tm.total) S.time = 0;
+  document.querySelectorAll(".playBtn").forEach((b) => (b.textContent = "Stop"));
+  const t0 = performance.now(), f0 = S.time, speed = S.speed || 1;
+  S.playing = setInterval(() => {
+    const t = f0 + (performance.now() - t0) / 1000 * FPS * speed;
+    if (t >= tm.total) { setTime(tm.total, tm); return play(); }
+    setTime(t, tm);
+  }, 33);
 }
 // A new camera: eye at the point (default: over the first actor), looking at the middle of the map, at the game's
 // usual height (the 0x114 shots sit at 600-950 up).
@@ -848,7 +1097,7 @@ async function openScene(id) {
   await loadScene(sc, id);
 }
 async function loadScene(sc, id) {
-  S.sceneId = id; S.scene = sc; S.undo = []; S.redo = []; S.sel = 0; S.sub = null; S.check = null;
+  S.sceneId = id; S.scene = sc; S.undo = []; S.redo = []; S.sel = 0; S.sub = null; S.check = null; S.time = 0; S.tlZoom = 1;
   S.cat = (await api("catalog/" + sc.map)) || stubCatalog(sc.map);
   V.pan = [0, 0]; V.zoom = 1;
   changed();
@@ -942,9 +1191,26 @@ async function init() {
   $("#zoomIn").onclick = () => zoomAt(1.25);
   $("#zoomOut").onclick = () => zoomAt(1 / 1.25);
   $("#fitBtn").onclick = () => { V.zoom = 1; V.pan = [0, 0]; renderStage(); };
-  document.querySelectorAll("#layers input[data-layer]").forEach((c) => c.onchange = () => { V.layers[c.dataset.layer] = c.checked; renderStage(); });
-  $("#modeStill").onclick = () => { S.gameMode = "still"; $("#modeStill").classList.add("on"); $("#modeLive").classList.remove("on"); renderGame(); };
-  $("#modeLive").onclick = () => { S.gameMode = "live"; $("#modeLive").classList.add("on"); $("#modeStill").classList.remove("on"); renderGame(); };
+  document.querySelectorAll("#layers input[data-layer]").forEach((c) => c.onchange = () => { V.layers[c.dataset.layer] = c.checked; renderStage(); renderClock(); });
+  $("#modeStill").onclick = () => { S.gameMode = "still"; $("#modeStill").classList.add("on"); $("#modeLive").classList.remove("on"); $("#modeRec").classList.remove("on"); renderGame(); };
+  $("#modeLive").onclick = () => { S.gameMode = "live"; $("#modeLive").classList.add("on"); $("#modeStill").classList.remove("on"); $("#modeRec").classList.remove("on"); renderGame(); };
+  $("#modeRec").onclick = () => { S.gameMode = "rec"; $("#modeRec").classList.add("on"); $("#modeStill").classList.remove("on"); $("#modeLive").classList.remove("on"); renderGame(); };
+  $("#nextPart").onclick = () => S.scene.next && openScene(S.scene.next);
+  S.frames = (await api("frames")) || [];
+  $("#speedSel").onchange = (e) => { S.speed = +e.target.value; if (S.playing) { play(); play(); } };
+  const tlMode = (m) => { S.tlMode = m; $("#tlTime").classList.toggle("on", m === "time"); $("#tlSteps").classList.toggle("on", m === "steps"); renderTimeline(); };
+  $("#tlTime").onclick = () => tlMode("time"); $("#tlSteps").onclick = () => tlMode("steps");
+  $("#tlZoomIn").onclick = () => { S.tlZoom = Math.min(400, (S.tlZoom || 1) * 1.6); renderTimeline(); };
+  $("#tlZoomOut").onclick = () => { S.tlZoom = Math.max(1, (S.tlZoom || 1) / 1.6); renderTimeline(); };
+  $("#tlFit").onclick = () => { S.tlZoom = 1; renderTimeline(); };
+  $("#tlScroll").addEventListener("wheel", (e) => { if (!e.ctrlKey) return; e.preventDefault();
+    S.tlZoom = Math.max(1, Math.min(400, (S.tlZoom || 1) * (e.deltaY < 0 ? 1.25 : 1 / 1.25))); renderTimeline(); }, { passive: false });
+  $("#tWalk").value = TIMING.walk; $("#tLine").value = TIMING.line;
+  const saveTiming = () => { TIMING.walk = Math.max(1, +$("#tWalk").value || 12); TIMING.line = Math.max(1, +$("#tLine").value || 60);
+    localStorage.setItem("sceneStudio.timing", JSON.stringify(TIMING)); render(); renderClock(); };
+  $("#tWalk").onchange = saveTiming; $("#tLine").onchange = saveTiming;
+  $("#scrub").oninput = (e) => setTime(+e.target.value);
+  document.querySelectorAll("#scrubBar .playBtn").forEach((b) => (b.onclick = play));
   $("#crashBanner").onclick = () => { if (matchMedia("(max-width: 900px)").matches) setMobileTab("stage"); setView("runs"); };
   $("#mapHook").onclick = openHookDialog;
   $("#hookCancel").onclick = () => $("#hookDialog").close();
@@ -961,12 +1227,15 @@ async function init() {
     else if (e.ctrlKey && (e.key === "y" || (e.shiftKey && e.key === "Z"))) { e.preventDefault(); redo(); }
     else if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); turn((e.key === "ArrowRight" ? 1 : -1) * (e.repeat ? 15 : 45)); }
     else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); zoomAt(e.key === "ArrowUp" ? 1.15 : 1 / 1.15); }
+    else if (e.key === " ") { e.preventDefault(); play(); }
+    else if (e.key === "," || e.key === ".") setTime(S.time + (e.key === "." ? 1 : -1));
     else if (e.key === "]") select(Math.min(S.scene.steps.length - 1, S.sel + 1));
     else if (e.key === "[") select(Math.max(0, S.sel - 1));
     else if (e.key === "Delete" && !readonly()) del();
   });
   window.addEventListener("resize", () => { renderStage(); renderTimeline(); });
   document.body.dataset.tab = "stage";
-  render(); runCheck(); renderCrash();
+  S.time = 0;
+  render(); renderClock(); runCheck(); renderCrash();
 }
 init().catch((e) => { document.body.prepend(el("pre", { id: "fatal", style: "color:#e5534b;padding:12px" }, "Scene Studio failed to start: " + e.stack)); });

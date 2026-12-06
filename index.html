@@ -16,7 +16,7 @@
     <button id="previewBtn" class="primary">Preview in game</button>
   </div>
   <div id="status" role="status"></div>
-  <div id="roBanner" hidden><span>Recorded from the game: read only.</span><button id="copyScene" class="small primary">Copy to a new scene</button></div>
+  <div id="roBanner" hidden><span>Recorded from the game: read only.</span><button id="copyScene" class="small primary">Copy to a new scene</button><button id="nextPart" class="small" hidden>Next part &rsaquo;</button></div>
   <button id="crashBanner" hidden></button>
 </header>
 <dialog id="hookDialog">
@@ -66,13 +66,16 @@
           <label><input type="checkbox" data-layer="paths" checked> Paths</label>
           <label><input type="checkbox" data-layer="camera" checked> Camera</label>
           <label><input type="checkbox" data-layer="snap" checked> Snap to grid (50)</label>
+          <label><input type="checkbox" data-layer="pip" checked> Game picture (recorded, local)</label>
         </div></details>
         <span id="mockTag" class="pill warn" title="The map shapes and colliders are invented placeholders until the map capture exists">mock map</span>
       </div>
       <svg id="stage" role="img" aria-label="Isometric map view"></svg>
+      <img id="pip" alt="" hidden title="The recorded game picture at the playhead (local only)">
+      <div id="scrubBar"><button class="playBtn small">Play</button><input id="scrub" type="range" min="0" max="100" value="0" aria-label="Time"><span id="scrubTime" class="muted"></span></div>
     </div>
     <div id="gameWrap" hidden>
-      <div class="gameTools"><div class="seg"><button id="modeStill" class="on">Still frame</button><button id="modeLive">Live game</button></div>
+      <div class="gameTools"><div class="seg"><button id="modeStill" class="on">Still frame</button><button id="modeLive">Live game</button><button id="modeRec">Recorded</button></div>
         <span class="muted" id="gameNote"></span></div>
       <div id="gameView"></div>
     </div>
@@ -89,10 +92,19 @@
 <footer id="timeline" class="pane" data-tab="steps">
   <div class="tlbar">
     <button id="prevStep" title="Previous step ([)">&#9664;</button>
-    <button id="playBtn" title="Play">Play</button>
+    <button id="playBtn" class="playBtn" title="Play from the playhead (Space)">Play</button>
     <button id="nextStep" title="Next step (])">&#9654;</button>
+    <select id="speedSel" title="Playback speed"><option value="1">1&times;</option><option value="2">2&times;</option><option value="4">4&times;</option></select>
     <span class="sep"></span>
     <button id="addStep" title="Add a step after the selected one (or right-click a step)">+ Step</button>
+    <span class="sep"></span>
+    <div class="seg"><button id="tlTime" class="on" title="Steps placed on a clock">Time</button><button id="tlSteps" title="One column per step">Steps</button></div>
+    <div class="seg" id="tlZoom"><button id="tlZoomOut" title="Zoom out (Ctrl+wheel)">&minus;</button><button id="tlFit" title="Fit the whole scene">Fit</button><button id="tlZoomIn" title="Zoom in">+</button></div>
+    <details id="timingBox"><summary>Timing</summary><div class="menu">
+      <label>Walk speed (units per frame) <input id="tWalk" type="number" min="1" max="100"></label>
+      <label>Line time (frames per page) <input id="tLine" type="number" min="1" max="600"></label>
+      <div class="muted" style="font-size:12px;padding:4px 12px">Assumptions for your scenes: walk speed is not measured yet, and a line really waits for the player. Recorded scenes use their real frames.</div>
+    </div></details>
     <span id="stepInfo" class="muted"></span>
   </div>
   <div id="tlScroll"><div id="tlGrid"></div></div>

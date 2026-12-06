@@ -184,4 +184,41 @@ dialog.wide { width: min(1100px, 96vw); max-height: 90vh; }
 #sceneList li { cursor: pointer; } #sceneList li:hover { background: var(--panel2); }
 #mapList li { cursor: pointer; }
 
+/* ---- round 3: timeline on a clock ---- */
+.tlTime { position: relative; }
+.tlTime .ruler { position: sticky; top: 0; height: 24px; background: var(--panel); z-index: 3; cursor: ew-resize; border-bottom: 1px solid var(--line); }
+.tlTime .tick { position: absolute; top: 12px; bottom: 0; border-left: 1px solid #3a404a; }
+.tlTime .tick.major { top: 4px; border-color: #5d636d; }
+.tlTime .tick span { position: absolute; left: 3px; top: -3px; font-size: 10px; color: var(--muted); white-space: nowrap; }
+.tlTime .row { position: relative; height: 30px; border-bottom: 1px solid #23272e; }
+.tlTime .row .tlhead { position: sticky; left: 0; width: 90px; height: 100%; z-index: 2; }
+.tlTime .clip { position: absolute; top: 3px; height: 24px; border-radius: 4px; background: var(--panel2); font-size: 12px;
+  padding: 3px 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; border: 1px solid transparent; }
+.tlTime .clip.sel { border-color: var(--accent); }
+.tlTime .clip.est { background: repeating-linear-gradient(135deg, var(--panel2) 0 6px, #2b2f37 6px 12px); }
+.tlTime .clip.inferred { border-style: dashed; border-color: #5d636d; }
+.tlTime .clip.call { color: var(--muted); font-style: italic; }
+.tlTime .clip.bad { box-shadow: inset 0 -3px 0 var(--err); }
+.tlTime .mark { position: absolute; top: 8px; width: 12px; height: 12px; transform: rotate(45deg); cursor: pointer; border: 1px solid #0d1117; }
+.tlTime .mark.sel { outline: 2px solid var(--accent); }
+.tlTime .mark b { position: absolute; left: 10px; top: -10px; transform: rotate(-45deg); font-size: 9px; color: var(--text); font-weight: 600; }
+.tlTime .playhead { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid #e5534b; z-index: 4; pointer-events: none; }
+.tlTime .playhead::before { content: ""; position: absolute; top: 0; left: -7px; border: 6px solid transparent; border-top: 8px solid #e5534b; }
+#timingBox { position: relative; }
+#timingBox summary { cursor: pointer; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; list-style: none; background: var(--panel2); }
+#timingBox .menu { position: absolute; bottom: 34px; left: 0; z-index: 20; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 0; width: 260px; }
+#timingBox label { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 4px 12px; font-size: 13px; }
+#timingBox input { width: 70px; }
+#stageWrap { position: relative; }
+#pip { position: absolute; top: 46px; right: 8px; width: 256px; border: 1px solid var(--line); border-radius: 4px; z-index: 5; pointer-events: none; }
+#scrubBar { display: none; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--panel); }
+#scrubBar input { flex: 1; }
+#gameView img { width: min(768px, 100%); image-rendering: pixelated; border: 1px solid var(--line); border-radius: 6px; }
+#shotList details summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 6px 8px; }
+#shotList li .uses { color: var(--muted); font-size: 11px; margin-left: auto; }
+@media (max-width: 900px) {
+  #scrubBar { display: flex; }
+  #pip { width: 160px; }
+}
+
 [hidden] { display: none !important; }
