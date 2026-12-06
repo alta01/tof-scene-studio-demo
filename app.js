@@ -40,7 +40,15 @@ const KINDS = {
     { op: "walk", who: S.scene.cast[0], x: 1300, z: -1800 }, { op: "walk", who: S.scene.cast[1], x: 1500, z: -1600 }] }) },
   restore:  { label: "Restore",     track: "multi",  blank: () => ({ op: "restore", who: [...S.scene.cast] }) },
   call:     { label: "Game call",   track: "Game",   blank: null },   // recorded game scenes only: a native not read yet
+  // Compiled scenes (tof-re tools/scene, from the user's own disc): read only for now, so none of these can be added.
+  native:   { label: "Native call", track: "Game",   blank: null },
+  script:   { label: "Script line", track: "Game",   blank: null },
+  label:    { label: "Label",       track: "Game",   blank: null },
+  start:    { label: "Start handler", track: "Game", blank: null },
 };
+const GAME_OPS = ["call", "native", "script", "label", "start"];      // game-only kinds: the Game row, dropped by copyScene
+// A step on the Game row: a game-only kind, or an action on a handler entity (E6) that is not in a cast.
+const isGameStep = (st) => GAME_OPS.includes(st.op) || (KINDS[st.op] && KINDS[st.op].track === "who" && !S.scene.cast.includes(st.who));
 const ADDABLE = Object.keys(KINDS).filter((k) => KINDS[k].blank);
 const WINDOW = 39;   // characters per message line (window cap 40 cells, minus the quote or indent)
 
@@ -59,9 +67,13 @@ const editTarget = () => { const st = cur(); return st && st.op === "together" &
 function summary(st) {
   const n = (w) => castInfo(w).name;
   switch (st.op) {
-    case "cut": return "Cut to " + st.shot;
+    case "cut":
+      if (st.shot === undefined && (st.look || st.eye)) return "Cut: " + [st.look ? "look " + st.look.join(", ") : null, st.eye ? "eye " + st.eye.join(", ") : null].filter(Boolean).join(" / ");
+      return "Cut to " + st.shot;
     case "wait": return "Wait " + st.frames + "f";
-    case "fade": return "Fade " + st.dir + (st.colour ? " " + (st.dir === "out" ? "to " : "from ") + st.colour : "") + (st.game ? "" : " (" + st.time + ")");
+    case "fade":
+      if (st.mode !== undefined) return "Fade n70 mode " + st.mode + " (" + st.time + ")" + (st.wait ? " + wait" : "");
+      return "Fade " + st.dir + (st.colour ? " " + (st.dir === "out" ? "to " : "from ") + st.colour : "") + (st.game ? "" : " (" + st.time + ")");
     case "flash": return "Flash (" + st.time + ")";
     case "place": return "Place " + n(st.who);
     case "face": return n(st.who) + " faces " + (st.toward ? n(st.toward) : st.angle);
@@ -69,6 +81,10 @@ function summary(st) {
     case "say": return st.who ? n(st.who) + ": " + (st.text ? st.text.replace(/\|/g, " ") : "line " + st.line + " (game text not shown)")
       : "Line " + st.line + " (window " + st.window + ", game text not shown)";
     case "call": return st.text;
+    case "native": return st.id + "(" + (st.args || []).join(", ") + ")" + (st.flags ? " " + st.flags : "");
+    case "script": return st.src;
+    case "label": return st.name + ":";
+    case "start": return "Start " + st.track + " (" + st.via + ")";
     case "together": return "At the same time: " + st.steps.map(summary).join(" + ");
     case "restore": return "Restore " + st.who.map(n).join(", ");
   }
@@ -81,7 +97,7 @@ function simulate(upto) {
   for (const c of S.scene.cast) { const s = castInfo(c).start || { x: 0, z: 0 }; pose[c] = { x: s.x, z: s.z, from: null, faces: null }; }
   let shot = "opening", screen = "normal";
   const apply = (st, isLast) => {
-    if (st.op === "cut") shot = st.shot;
+    if (st.op === "cut") shot = st.shot === undefined ? "inline cut" : st.shot;
     else if (st.op === "fade") screen = st.dir === "out" ? "black" : "normal";
     else if (st.op === "flash") screen = "black";
     else if (st.op === "place" && pose[st.who]) Object.assign(pose[st.who], { x: st.x, z: st.z, from: null });
@@ -142,7 +158,7 @@ function renderTimeTimeline(grid) {
       const sel = i === S.sel;
       let node;
       if (w >= 8) {
-        node = el("div", { class: "clip" + (sel ? " sel" : "") + (tm.est[i] ? " est" : "") + (st.game && st.game.status === "inferred" ? " inferred" : "") + (st.op === "call" ? " call" : "") + (bad ? " bad" : ""),
+        node = el("div", { class: "clip" + (sel ? " sel" : "") + (tm.est[i] ? " est" : "") + (st.game && st.game.status === "inferred" ? " inferred" : "") + (isGameStep(st) ? " call" : "") + (bad ? " bad" : ""),
           style: "left:" + x(tm.starts[i]) + "px;width:" + Math.max(8, w - 2) + "px;border-left:3px solid " + color, title: tip }, label);
       } else {
         const key = Math.round(x(tm.starts[i]) / 8);
@@ -165,7 +181,7 @@ function renderTimeTimeline(grid) {
 function renderClock() {
   const tm = timing();
   const f = Math.round(S.time);
-  const rec = readonly() && S.scene.steps[0] && S.scene.steps[0].game;
+  const rec = readonly() && traced();
   $("#stepInfo").textContent = clock(f) + " / " + clock(tm.total) + "  (frame " + f + " of " + tm.total + (rec ? ", video frame " + (tm.t0 + f) : "") + ")  step " + (S.sel + 1) + " of " + S.scene.steps.length;
   const sc = $("#scrub"); sc.max = tm.total; sc.value = f;
   $("#scrubTime").textContent = clock(f) + " / " + clock(tm.total);
@@ -188,11 +204,12 @@ function recordedFrame(v) {
 // (as if the player presses at once). The two assumptions live in the browser (Timing popover), not in the scene.
 const FPS = 60;
 const TIMING = Object.assign({ walk: 12, line: 60 }, JSON.parse(localStorage.getItem("sceneStudio.timing") || "{}"));
+const traced = () => S.scene.steps.length > 0 && S.scene.steps.every((s) => s.game);     // every step has a video frame
 const pages = (text) => Math.max(1, Math.ceil(((text || "").split("|").length) / 2));
 
 function timing() {
   const steps = S.scene.steps;
-  if (readonly() && steps.length && steps[0].game) {
+  if (readonly() && traced()) {
     const t0 = steps[0].game.at;
     const starts = steps.map((s) => s.game.at - t0);
     const lens = steps.map((s, i) => (i + 1 < steps.length ? steps[i + 1].game.at - s.game.at : 30));
@@ -236,11 +253,13 @@ function stepAt(t, tm = timing()) {
 function poseAt(t, tm = timing()) {
   const pose = {};
   for (const c of S.scene.cast) { const s = castInfo(c).start; if (s) pose[c] = { x: s.x, z: s.z, faces: null }; }
-  let shot = "opening", screen = { colour: "black", level: 0 }, line = null, move = null;
+  let shot = "opening", screen = { colour: "black", level: 0 }, line = null, move = null, cam = null;
   const at = (who) => (pose[who] = pose[who] || { x: 0, z: 0, faces: null });
   const apply = (st, f) => {               // f: fraction of the step done, 0..1
-    if (st.op === "cut") { shot = st.shot; move = null; }
+    if (st.op === "cut" && st.shot === undefined) { shot = "inline cut"; cam = { ...(cam || {}), ...(st.look ? { look: st.look } : {}), ...(st.eye ? { eye: st.eye } : {}) }; move = null; }
+    else if (st.op === "cut") { shot = st.shot; cam = null; move = null; }
     else if (st.op === "call" && st.move) move = st.move;
+    else if (st.op === "fade" && st.mode !== undefined) screen = { colour: "black", level: 0 };      // n70 mode not decoded: no veil
     else if (st.op === "fade") screen = { colour: st.colour || "black", level: st.dir === "out" ? f : 1 - f };
     else if (st.op === "flash") screen = { colour: f < .5 ? "white" : "black", level: 1 };
     else if (st.op === "place") Object.assign(at(st.who), { x: st.x, z: st.z });
@@ -259,7 +278,7 @@ function poseAt(t, tm = timing()) {
     if (st.op === "say") { if (t < s0 + len) line = st; else if (line === st) line = null; return; }
     apply(st, f);
   });
-  return { pose, shot, screen, line, move };
+  return { pose, shot, screen, line, move, cam };
 }
 const clock = (f) => { const s = f / FPS, m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
 
@@ -301,6 +320,11 @@ function render() {
   const hook = (S.cat.hooks || {})[S.scene.hook];
   $("#mapHook").textContent = "map " + S.scene.map + " - " + (readonly() ? "recorded game cutscene" : hook ? hook.label : S.scene.hook || "no hook yet");
   $("#roBanner").hidden = !readonly();
+  let note = $("#roNote");                  // compiled scenes show only the entry handler for now
+  if (!note) { note = el("span", { id: "roNote", class: "muted" }); $("#roBanner").insertBefore(note, $("#copyScene")); }
+  $("#roBanner > span:first-child").textContent = S.scene.base ? "From your disc: read only." : "Recorded from the game: read only.";
+  $("#copyScene").hidden = !!S.scene.base;   // a copy would keep only the entry handler of a compiled scene
+  note.textContent = S.scene.tracks ? "Handler " + S.scene.entry + "; " + Object.keys(S.scene.tracks).length + " more handler tracks are not shown yet." : "";
   $("#nextPart").hidden = !S.scene.next;
   $("#sceneTitle").readOnly = readonly();
   renderLibrary(); renderStage(); renderTimeline(); renderProps(); renderScript(); renderStatus();
@@ -469,7 +493,7 @@ function renderStage() {
     g.append(svg("circle", { cx: fx, cy: fy, r: 4, fill: "none", stroke: info.color }));
   }
   // Camera: eye raised to its height with a stem, line to the look-at point. A recorded camera move shows its target.
-  const base = shotOf(sim.shot);
+  const base = sim.cam ? (sim.cam.eye && sim.cam.look ? { game: true, ...sim.cam } : null) : shotOf(sim.shot);
   const sh = base && sim.move ? { ...base, eye: sim.move.eye || base.eye, look: sim.move.look || base.look } : base;
   if (V.layers.camera && S.hoverShot && S.hoverShot !== sim.shot) {     // a shot hovered in the library, ghosted
     const gs = shotOf(S.hoverShot);
@@ -672,11 +696,11 @@ function insertPlace(who, x, z) {
   select(S.sel + 1); toast("Added step " + (S.sel + 1) + ": place " + castInfo(who).name + ".");
 }
 
-function trackRows() { return ["Camera", "Screen", "Text", ...S.scene.cast, ...(S.scene.steps.some((s) => s.op === "call") ? ["Game"] : [])]; }
+function trackRows() { return ["Camera", "Screen", "Text", ...S.scene.cast, ...(S.scene.steps.some(isGameStep) ? ["Game"] : [])]; }
 function tracksOf(st) {
   const k = KINDS[st.op];
   if (!k) return [];
-  if (k.track === "who") return [st.who];
+  if (k.track === "who") return [S.scene.cast.includes(st.who) ? st.who : "Game"];
   if (st.op === "together") return st.steps.map((s) => s.who);
   if (st.op === "restore") return st.who;
   if (st.op === "say") return st.who ? ["Text", st.who] : ["Text"];
@@ -720,7 +744,7 @@ function renderTimeline() {
         const color = isCast ? castInfo(r).color : r === "Camera" ? "#7aa2f7" : r === "Screen" ? "#8b919b" : r === "Game" ? "#5d636d" : "#b48ead";
         const cell = el("div", {
           class: "tlcell" + (hit ? " fill" : "") + (i === S.sel && (S.sub === null || sub === S.sub || sub < 0) ? " sel" : "") + (bad ? " bad" : "")
-            + (hit && st.game && st.game.status === "inferred" ? " inferred" : "") + (hit && st.op === "call" ? " call" : ""),
+            + (hit && st.game && st.game.status === "inferred" ? " inferred" : "") + (hit && isGameStep(st) ? " call" : ""),
           style: hit ? "border-left: 3px solid " + color : "", title: label + (st.game ? "  (@" + st.game.at + ", " + st.game.status + ", " + st.game.calls + ")" : ""),
           onclick: () => select(i, sub >= 0 ? sub : null) }, label);
         stepMenuOn(cell, i); grid.append(cell);
@@ -733,7 +757,7 @@ function renderTimeline() {
 const est = (i) => (S.check && S.check.estimates ? S.check.estimates[i] : null);
 function estText(i) {
   const st = S.scene.steps[i], e = est(i);
-  if (st.op === "call") return "game call, not editable";
+  if (GAME_OPS.includes(st.op)) return "game call, not editable";
   if (st.game && st.op === "wait") return st.frames + " video frames between calls in the trace";
   if (st.game) return "recorded";
   if (st.op === "walk" || st.op === "together") return "until arrived";
@@ -837,13 +861,20 @@ function renderGameProps(box, st) {
   const g = st.game || {};
   const kv = (k, v) => [el("label", {}, k), el("div", {}, v)];
   add(kv("Video frame", g.at !== undefined ? String(g.at) : "-"),
-    kv("Status", g.status === "observed" ? "observed: seen in the trace with these values" : "inferred: the reading of the call is not confirmed"),
-    kv("Natives", g.calls || "-"));
-  if (st.op === "cut") { const sh = shotOf(st.shot); if (sh && sh.eye) add(kv("Eye (n038)", sh.eye.join(", ")), kv("Looks at (n036)", sh.look.join(", "))); }
-  if (st.op === "wait") add(el("div", { class: "help" }, "A gap of " + st.frames + " video frames between calls in the trace, not a wait call."));
+    kv("Status", g.status === "observed" ? "observed: seen in the trace with these values" : g.status === "inferred" ? "inferred: the reading of the call is not confirmed" : "-"),
+    kv(S.scene.base ? "Calls in the trace" : "Natives", g.calls || "-"));
+  if (st.op === "cut") {
+    const sh = st.shot === undefined ? st : shotOf(st.shot);
+    if (sh && sh.eye) add(kv("Eye (n038)", sh.eye.join(", ")));
+    if (sh && sh.look) add(kv("Looks at (n036)", sh.look.join(", ")));
+  }
+  if (st.op === "wait") add(el("div", { class: "help" }, S.scene.base ? "A wait node in the script: " + st.frames + " (unit not checked)."
+    : "A gap of " + st.frames + " video frames between calls in the trace, not a wait call."));
   if (st.op === "say") add(el("div", { class: "help" }, (st.who ? "Speaker read from the window's name label in the recorded frames (window " + st.window + ")."
     : "One message window (" + st.window + "); its speaker is not identified yet.") + " The game text is not copied here."));
-  add(el("div", { class: "help", style: "margin-top:12px" }, "Recorded from the game (native-call trace of the Rue opening). Copy it to a new scene to edit."));
+  add(el("div", { class: "help", style: "margin-top:12px" }, S.scene.base
+    ? "Extracted from the map's event script on your disc; read only. Timing, where shown, is from a native-call trace."
+    : "Recorded from the game (native-call trace of the Rue opening). Copy it to a new scene to edit."));
 }
 function rulerText(text) {
   return text.split("|").map((l, i) => {
@@ -862,9 +893,13 @@ function sceneText() {
   L.push("", "steps");
   const line = (st, ind) => {
     switch (st.op) {
-      case "cut": return ind + "cut " + st.shot;
+      case "cut": return ind + (st.shot === undefined ? "cut look " + (st.look || []).join(" ") + " eye " + (st.eye || []).join(" ") : "cut " + st.shot);
       case "wait": return ind + "wait " + st.frames;
-      case "fade": return ind + "fade " + st.dir + " " + st.time;
+      case "fade": return st.mode !== undefined ? ind + "fade n70 " + [st.mode, ...st.colour, st.time].join(" ") + (st.wait ? " wait" : "") : ind + "fade " + st.dir + " " + st.time;
+      case "native": return ind + st.id + " " + (st.args || []).join(" ");
+      case "script": return ind + st.src;
+      case "label": return ind + st.name + ":";
+      case "start": return ind + "start " + st.track + " via " + st.via;
       case "flash": return ind + "flash " + st.time;
       case "place": return ind + "place " + st.who + " " + st.x + " " + st.z;
       case "walk": return ind + "walk " + st.who + " to " + st.x + " " + st.z;
@@ -884,7 +919,7 @@ function renderScript() { $("#script").textContent = sceneText(); }
 function renderGame() {
   const v = $("#gameView"); v.textContent = "";
   const st = cur();
-  const tm = timing(), rec = readonly() && S.scene.steps[0] && S.scene.steps[0].game;
+  const tm = timing(), rec = readonly() && traced();
   $("#modeRec").hidden = !rec;
   if (S.gameMode === "rec" && rec) {
     const vf = tm.t0 + Math.round(S.time), fr = recordedFrame(vf);
@@ -1097,6 +1132,7 @@ async function openScene(id) {
   await loadScene(sc, id);
 }
 async function loadScene(sc, id) {
+  if (sc.base) { sc.cast = sc.cast || []; sc.shots = sc.shots || {}; sc.readonly = true; }      // compiled scene: read only
   S.sceneId = id; S.scene = sc; S.undo = []; S.redo = []; S.sel = 0; S.sub = null; S.check = null; S.time = 0; S.tlZoom = 1;
   S.cat = (await api("catalog/" + sc.map)) || stubCatalog(sc.map);
   V.pan = [0, 0]; V.zoom = 1;
@@ -1107,9 +1143,9 @@ function stubCatalog(map) {
 }
 function copyScene() {
   const sc = clone(S.scene);
-  sc.title = "Copy of " + sc.title.replace(/^Game: /, ""); sc.readonly = false; delete sc.source;
+  sc.title = "Copy of " + sc.title.replace(/^Game: /, ""); sc.readonly = false; delete sc.source; delete sc.base; delete sc.entry; delete sc.tracks;   // a compiled scene becomes a plain one
   sc.hook = Object.keys(S.cat.hooks || {})[0] || null;
-  sc.steps = sc.steps.filter((s) => s.op !== "call").map((s) => { delete s.game; return s; });
+  sc.steps = sc.steps.filter((s) => !GAME_OPS.includes(s.op)).map((s) => { delete s.game; return s; });
   S.scene = sc; S.sceneId = "demo"; S.undo = []; S.redo = [];
   toast("Copied. Game calls were left out; lines need a speaker and your own text.");
   changed();
