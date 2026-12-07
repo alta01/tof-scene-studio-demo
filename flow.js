@@ -22,7 +22,7 @@ const FLOW_KINDS = {            // link kind -> look: start solid, fire dotted, 
 };
 const FLOW_BOX = { pad: 28, top: 44, colGap: 110, rowGap: 10, head: 18, pitchX: 6, pitchY: 10, bandW: 5, bandH: 9,
   minW: 92, perFrame: 0.6, stubW: 70, stubH: 22, tagW: 104, tagH: 18, tagGap: 4, maxColH: 1500, subGap: 40 };
-const F = { map: null, data: null, vi: 0, all: false, sel: null, openH: null, model: null, bgOpen: false, pinned: null, hover: null, req: 0, error: null };
+const F = { map: null, data: null, vi: 0, all: false, sel: null, openH: null, model: null, bgOpen: false, pinned: null, hover: null, req: 0, error: null, moments: null };
 
 // Pure layout: handlers become boxes in columns by link depth from "entry"; the same input always gives the same boxes.
 function flowLayout(view) {
@@ -397,6 +397,8 @@ function renderActorPanel() {
   side.append(el("p", { class: "psub" }, a.stub ? "Defined in another script file; its events are not here." :
     plural(a.handlers.length, "event") + " · " + actorFrames(a)));
   const line = (lead, ids, none) => el("p", { class: "plinks" }, ids.length ? [lead + " ", ...linkBtns(ids)] : none);
+  side.append(el("p", { class: "psub" }, F.moments ? "Pictures: " + plural(F.moments.frames.length, "moment") + " from entering the map" :
+    "No pictures yet: run tof-re tools.scene.studio moments --map 0x" + F.map.map.replace(/^0x0*/i, "")));
   side.append(line("Started by", ins, "Not started by another actor"), line("Starts", outs, "Starts no other actor"));
   if (a.maps.length) side.append(el("p", { class: "plinks" }, "Changes map to " + a.maps.join(", ")));
   if (!a.stub) side.append(el("div", { class: "pmix" }, compBar(a.counts), el("p", { class: "psub" }, actorSummary(a))));
@@ -410,18 +412,33 @@ function renderActorPanel() {
 function stepRows(h) {
   const ol = el("ol", { class: "steps" });
   let run = [];
+  const seen = new Set();          // one picture (or note) per frame in an event: later steps at the same frame add nothing
   const flush = () => { if (run.length) ol.append(logicRun(run)); run = []; };
   for (const s of h.steps) {
     if (s.class === "flow" && !s.reading) { run.push(s); continue; }
     flush();
     const word = classWord(s.class).toLowerCase() + (s.inferred ? " · inferred" : ""), dot = el("i", { style: "background:" + (FLOW_CLASS_COLOUR[s.class] || FLOW_CLASS_COLOUR.unclassified) });
+    const shot = seen.has(s.at) ? null : stepPicture(s);
+    seen.add(s.at);
     if (s.reading) ol.append(el("li", { class: "rd", "data-i": s.i, "data-class": s.class, title: s.op },
-      el("div", { class: "rtx" }, s.reading), el("div", { class: "raw" }, s.text), el("span", { class: "cl" }, dot, word)));
+      el("div", { class: "rtx" }, s.reading), el("div", { class: "raw" }, s.text), el("span", { class: "cl" }, dot, word), shot));
     else ol.append(el("li", { class: "un", "data-i": s.i, "data-class": s.class, title: s.op },
-      el("div", { class: "raw" }, s.text), el("span", { class: "cl" }, dot, s.class === "unclassified" ? "not read yet" + (s.inferred ? " · inferred" : "") : word)));
+      el("div", { class: "raw" }, s.text), el("span", { class: "cl" }, dot, s.class === "unclassified" ? "not read yet" + (s.inferred ? " · inferred" : "") : word), shot));
   }
   flush();
   return ol;
+}
+
+// The picture a step ran at (plan 011 item 3.3), or one quiet line saying why there is none. Steps without `at` get nothing.
+function stepPicture(s) {
+  if (!Number.isInteger(s.at)) return null;
+  const mo = F.moments;
+  if (!mo) return el("p", { class: "shotnote" }, "ran at frame " + s.at);
+  if ((mo.dark || []).includes(s.at)) return el("p", { class: "shotnote" }, "screen still faded out (frame " + s.at + ")");
+  if (!mo.frames.includes(s.at)) return el("p", { class: "shotnote" }, "no picture for frame " + s.at);
+  const url = (STATIC_DEMO ? "api/moment_" : "/api/moment/") + F.map.map.replace(/^0x/i, "") + (STATIC_DEMO ? "_" : "/") + s.at + ".png";
+  const img = el("img", { class: "shot", src: url, loading: "lazy", alt: s.reading || s.text || "Screen at frame " + s.at });
+  return el("a", { class: "shotlink", href: url, target: "_blank", rel: "noopener", title: "Open full size (frame " + s.at + ")" }, img);
 }
 
 function logicRun(run) {
@@ -461,7 +478,7 @@ function flowView() { return F.data && F.data.views[F.vi]; }
 
 async function openFlow(m) {
   const req = ++F.req;
-  Object.assign(F, { map: m, data: null, vi: 0, all: false, bgOpen: false, pinned: null, hover: null, error: null, sel: null, openH: null, model: null });
+  Object.assign(F, { map: m, data: null, vi: 0, all: false, bgOpen: false, pinned: null, hover: null, error: null, sel: null, openH: null, model: null, moments: null });
   $("#sceneTab").hidden = false;
   setView("scene");
   try {
@@ -471,6 +488,14 @@ async function openFlow(m) {
     if (!r.ok) F.error = body.error || "the studio could not read this map";
     else F.data = body;
   } catch (e) { if (req !== F.req) return; F.error = "the studio server did not answer: " + e.message; }
+  if (F.data) {          // pictures are optional: any failure just means "none yet"
+    try {
+      const r = await fetch(STATIC_DEMO ? "api/moments_" + m.map + ".json" : "/api/moments/" + encodeURIComponent(m.map.replace(/^0x/i, "")), { cache: "no-cache" });
+      const mo = r.ok ? await r.json() : null;
+      if (req !== F.req) return;
+      if (mo && Array.isArray(mo.frames)) F.moments = mo;
+    } catch (e) { if (req !== F.req) return; }
+  }
   renderFlow();
 }
 
