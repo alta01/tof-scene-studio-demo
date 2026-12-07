@@ -156,7 +156,7 @@ function flowSvg(view) {
 // ================= Scene view, overview: one quiet node per actor =================
 // Everything below the detailed renderer. The overview groups events ("E8.10" belongs to actor "E8") into one node each; the
 // detailed diagram above stays behind "Show all events" (it is also how DOM counts are verified). Plain words throughout.
-const ACARD = { pad: 32, headY: 40, top: 80, w: 232, hBase: 80, hChips: 108, gapY: 16, gapSub: 32, gapCol: 48, gapGroup: 96, maxColH: 560, loop: 36 };
+const ACARD = { pad: 32, headY: 40, w: 232, hBase: 80, hChips: 108, gapY: 24, gapSub: 72, gapGroup: 96, gapRow: 64, rowsPer: 6, loop: 36 };
 const FLOW_GROUPS = [["enter", "Starts when you enter"], ["talks", "Talks"], ["cuts", "Cutscenes"], ["leaves", "Leaves the map"], ["bg", "Background"]];
 const ICONS = { arrow: "M3 8h10M9 4l4 4-4 4", close: "M4 4l8 8M12 4l-8 8", chevron: "M6 3l5 5-5 5" };
 const icon = (name) => { const s = svg("svg", { class: "ico", width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": 1.5,
@@ -168,11 +168,19 @@ const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const classWord = (c) => (FLOW_CLASSES.find((x) => x[0] === c) || FLOW_CLASSES[5])[1];
 const CLASS_NOUN = { stage: "camera", character: "characters", actor: "movement", dialogue: "talks" };
 
+// Width the cards may use: the scroll area less the side panel (reserved even while it is closed, so selecting never re-flows) and a scrollbar.
+function flowAvail() {
+  const host = $("#flowScroll"), side = $("#flowSide"); let w = host ? host.clientWidth : 0;
+  if (!w) return 1100;
+  if (side && side.hidden && !matchMedia("(max-width: 900px)").matches) w -= 341;
+  return Math.max(w - 17, 280);
+}
+
 // Pure: view -> actor nodes (counts, maps, group), aggregated actor-to-actor links and a position for each visible node.
 // "Starts when you enter" holds the actors the map start reaches, in columns by link depth. The others fall into at most four
 // plain groups, first match wins: has a map link, has dialogue, camera & screen frames >= 60, else Background (collapsed
 // unless bgOpen). Within a group: frames descending, then label. Same input, same picture.
-function actorModel(view, bgOpen) {
+function actorModel(view, bgOpen, avail = flowAvail()) {
   const handlers = view.handlers || [], links = view.links || [], actors = new Map();
   const get = (id) => {
     if (!actors.has(id)) actors.set(id, { id, label: actorLabel(id), handlers: [], counts: {}, frames: 0, stageFrames: 0, open: false, maps: [], stub: false });
@@ -211,33 +219,41 @@ function actorModel(view, bgOpen) {
     a.hidden = a.group === "bg" && !bgOpen;
     a.w = ACARD.w; a.h = a.maps.length ? ACARD.hChips : ACARD.hBase;
   }
+  // Layout: groups flow left to right and wrap to a new row when the next one would pass the available width, so the overview
+  // only ever scrolls down. Inside a group the cards fill columns top to bottom; "Starts when you enter" keeps its depth
+  // columns while they fit, else it fills like the others.
   const G = ACARD, groups = [], byFrames = (a, b) => b.frames - a.frames || natCmp(a.label, b.label);
-  let x = G.pad, height = G.top;
-  const place = (list) => {          // a tall list wraps into side-by-side sub-columns
-    let y = G.top;
-    for (const a of list) {
-      if (y > G.top && y + a.h > G.top + G.maxColH) { x += G.w + G.gapSub; y = G.top; }
-      a.x = x; a.y = y; y += a.h + G.gapY; height = Math.max(height, y);
-    }
-  };
+  const inner = Math.max(G.w, avail - G.pad * 2), maxCols = Math.max(1, Math.floor((inner + G.gapSub) / (G.w + G.gapSub)));
+  let x = G.pad, rowY = G.pad, rowH = 0, right = G.pad;
   for (const [key, title] of FLOW_GROUPS) {
     const members = cards.filter((a) => a.group === key);
     if (!members.length) continue;
-    const g = { key, title, count: members.length, x, collapsible: key === "bg", open: key !== "bg" || !!bgOpen };
-    groups.push(g);
-    if (!g.open) { x += G.w + G.gapGroup; continue; }
-    if (key === "enter") {          // depth columns, wider apart than the sub-columns inside a column
-      const maxD = Math.max(...members.map((a) => a.depth));
-      for (let d = 0; d <= maxD; d++) {
-        const col = members.filter((a) => a.depth === d).sort(byFrames);
-        if (!col.length) continue;
-        place(col); x += G.w + G.gapCol;
+    const open = key !== "bg" || !!bgOpen, g = { key, title, count: members.length, collapsible: key === "bg", open };
+    let cols = [];
+    if (open) {
+      const sorted = members.slice().sort(byFrames), maxD = key === "enter" ? Math.max(...members.map((a) => a.depth)) : 0;
+      if (key === "enter" && maxD + 1 <= maxCols) {
+        for (let d = 0; d <= maxD; d++) { const col = sorted.filter((a) => a.depth === d); if (col.length) cols.push(col); }
+      } else {
+        const n = Math.min(maxCols, Math.max(1, Math.ceil(sorted.length / G.rowsPer))), per = Math.ceil(sorted.length / n);
+        for (let i = 0; i < sorted.length; i += per) cols.push(sorted.slice(i, i + per));
       }
-      x += G.gapGroup - G.gapCol;
-    } else { place(members.sort(byFrames)); x += G.w + G.gapGroup; }
+    }
+    const gw = Math.max(1, cols.length) * G.w + Math.max(0, cols.length - 1) * G.gapSub;
+    if (x > G.pad && x + gw > G.pad + inner) { x = G.pad; rowY += rowH + G.gapRow; rowH = 0; }
+    g.x = x; g.y = rowY;
+    let gh = 0;
+    cols.forEach((col, ci) => {
+      let y = rowY + G.headY;
+      for (const a of col) { a.x = x + ci * (G.w + G.gapSub); a.y = y; y += a.h + G.gapY; }
+      gh = Math.max(gh, y - G.gapY - rowY);
+    });
+    g.h = Math.max(gh, G.headY - 16);
+    groups.push(g);
+    rowH = Math.max(rowH, g.h); right = Math.max(right, x + gw); x += gw + G.gapGroup;
   }
   const byId = new Map(cards.map((a) => [a.id, a]));
-  return { cards, byId, links: alinks, groups, width: Math.max(G.pad * 2, x - G.gapGroup + G.pad), height: height + G.pad - G.gapY };
+  return { cards, byId, links: alinks, groups, avail, width: right + G.pad, height: rowY + rowH + G.pad };
 }
 
 // An arrow between two nodes: right edge to left edge when the target is to the right, the reverse when to the left, and a
@@ -250,7 +266,22 @@ function arrowPath(a, b) {
   else p = [a.x + a.w, ay, b.x + b.w, by, ACARD.loop, 1];
   const [sx, sy, tx, ty, c, dir] = p, same = b.x === a.x;
   const c1x = sx + dir * c, c2x = same ? tx + c : tx - dir * c;
-  return { d: "M" + sx + " " + sy + " C" + c1x + " " + sy + " " + c2x + " " + ty + " " + tx + " " + ty, mx: (sx + 3 * c1x + 3 * c2x + tx) / 8, my: (sy + ty) / 2 };
+  const at = (t) => { const u = 1 - t; return [u * u * u * sx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * tx, u * u * u * sy + 3 * u * u * t * sy + 3 * u * t * t * ty + t * t * t * ty]; };
+  return { d: "M" + sx + " " + sy + " C" + c1x + " " + sy + " " + c2x + " " + ty + " " + tx + " " + ty, at };
+}
+
+// Where a pill of w x 20 can sit on the curve without touching any card: the middle first, then outward. If none is clear, the
+// least-covered spot (the arrows run under the cards, so what a card covers stays hidden rather than crossing its text).
+function labelSpot(p, w, cards) {
+  let best = null;
+  for (const t of [.5, .4, .6, .3, .7, .2, .8, .12, .88]) {
+    const [mx, my] = p.at(t), x0 = mx - w / 2 - 2, x1 = mx + w / 2 + 2, y0 = my - 12, y1 = my + 12;
+    let cover = 0;
+    for (const c of cards) cover += Math.max(0, Math.min(x1, c.x + c.w) - Math.max(x0, c.x)) * Math.max(0, Math.min(y1, c.y + c.h) - Math.max(y0, c.y));
+    if (!best || cover < best.cover) best = { mx, my, cover };
+    if (!cover) break;
+  }
+  return best;
 }
 
 function compBar(counts, cls) {
@@ -291,12 +322,14 @@ function overviewEl(view) {
   mk.append(svg("path", { d: "M0 0 L10 5 L0 10 z", class: "ahead-fill" })); defs.append(mk); s.append(defs, svg("g", { id: "actorLinkLayer" }));
   canvas.append(s);
   for (const g of M.groups) {
-    const count = plural(g.count, "actor"), style = "left:" + g.x + "px;top:" + ACARD.headY + "px";
+    const count = plural(g.count, "actor"), style = "left:" + g.x + "px;top:" + g.y + "px";
     if (g.collapsible) canvas.append(el("button", { class: "fgroup gbtn", id: "flowBg", type: "button", style, "aria-expanded": g.open ? "true" : "false",
       title: g.open ? "Hide the background actors" : "Show the background actors" }, icon("chevron"), el("span", { class: "gt" }, g.title), el("span", { class: "gc" }, "· " + count)));
     else canvas.append(el("div", { class: "fgroup", style }, el("span", { class: "gt" }, g.title), el("span", { class: "gc" }, "· " + count)));
   }
-  for (const a of M.cards) if (!a.hidden) canvas.append(actorCard(a));
+  const gi = new Map(FLOW_GROUPS.map((g, i) => [g[0], i]));          // DOM (Tab) order follows the picture: group, then row of groups, column, row
+  const seen = M.cards.filter((a) => !a.hidden).sort((a, b) => gi.get(a.group) - gi.get(b.group) || a.x - b.x || a.y - b.y);
+  for (const a of seen) canvas.append(actorCard(a));
   canvas.setAttribute("role", "group"); canvas.setAttribute("aria-label", "Actors of map " + view.map + ". Press Enter on one to open it, Escape to close.");
   return canvas;
 }
@@ -313,9 +346,9 @@ function applyActorFocus() {
     const g = svg("g", { class: "alink", "data-from": l.from, "data-to": l.to, "data-n": l.n });
     g.append(svg("path", { d: p.d, class: "aline", "marker-end": "url(#aArrow)" }));
     if (l.n > 1) {
-      const label = l.n + " links", w = label.length * 6.4 + 12;
-      g.append(svg("rect", { x: p.mx - w / 2, y: p.my - 10, width: w, height: 20, rx: 10, class: "apill" }));
-      const t = svg("text", { x: p.mx, y: p.my + 4, "text-anchor": "middle", class: "acount" }); t.textContent = label; g.append(t);
+      const label = l.n + " links", w = label.length * 6.4 + 12, sp = labelSpot(p, w, M.cards.filter((c) => !c.hidden));
+      g.append(svg("rect", { x: sp.mx - w / 2, y: sp.my - 10, width: w, height: 20, rx: 10, class: "apill" }));
+      const t = svg("text", { x: sp.mx, y: sp.my + 4, "text-anchor": "middle", class: "acount" }); t.textContent = label; g.append(t);
     }
     layer.append(g);
   }
@@ -330,11 +363,12 @@ function applyActorFocus() {
 // Rebuild the canvas (Background opened or closed); the scroll position stays.
 function rebuildOverview(focusBg) {
   const host = $("#flowScroll"), v = flowView(); if (!v || F.all) return;
-  const sl = host.scrollLeft, st = host.scrollTop;
+  const sl = host.scrollLeft, st = host.scrollTop, had = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.actor : null;
   F.model = actorModel(v, F.bgOpen); host.textContent = ""; host.append(overviewEl(v)); host.scrollLeft = sl; host.scrollTop = st;
   if (F.sel && F.model.byId.get(F.sel).hidden) F.sel = null;
   applyActorFocus(); renderActorPanel();
   if (focusBg && $("#flowBg")) $("#flowBg").focus();
+  else if (had) { const c = document.querySelector('#flowCanvas .acard[data-actor="' + had + '"]'); if (c) c.focus({ preventScroll: true }); }
 }
 
 function selectActor(id) {
@@ -563,6 +597,10 @@ function wireFlow() {
     const was = F.sel; selectActor(was);
     const c = document.querySelector('#flowCanvas .acard[data-actor="' + was + '"]'); if (c) c.focus({ focusVisible: true });
   });
+  let rt = 0;          // a window resize re-flows the groups to the new width
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => {
+    if (S.view === "scene" && !F.all && F.data && F.model && Math.abs(flowAvail() - F.model.avail) > 8) rebuildOverview();
+  }, 120); });
   $("#sceneTab").onclick = () => setView("scene");
 }
 wireFlow();
