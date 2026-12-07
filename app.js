@@ -989,7 +989,9 @@ function setView(v) {
   S.view = v;
   document.querySelectorAll("#center .tabs button[data-view]").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
   $("#stageWrap").hidden = v !== "stage"; $("#gameWrap").hidden = v !== "game"; $("#runsWrap").hidden = v !== "runs";
-  if (v === "stage") renderStage(); else if (v === "game") renderGame(); else { S.crashSeen = true; renderCrash(); renderRuns(); }
+  $("#sceneWrap").hidden = v !== "scene"; document.body.dataset.view = v;
+  if (v === "stage") renderStage(); else if (v === "game") renderGame(); else if (v === "scene") renderFlow();
+  else { S.crashSeen = true; renderCrash(); renderRuns(); }
   renderClock();
 }
 
@@ -1160,16 +1162,21 @@ async function openMapDialog() {
     for (const m of list) {
       const thumb = el("div", { class: "thumb" }, m.thumb ? el("img", { src: m.thumb, loading: "lazy", alt: "" }) : el("div", { class: "none" }, "no picture"));
       grid.append(el("button", { class: "mapTile" + (m.map === S.scene.map ? " on" : ""), title: m.title || "", onclick: () => pickMap(m) },
-        thumb, el("div", { class: "cap" }, el("span", {}, m.map), m.catalogue ? el("span", { class: "badge2" }, "catalogue") : null,
-          el("span", { class: "sub" }, m.class || ""))));
+        thumb, el("div", { class: "cap" }, el("span", {}, m.map), m.combat ? el("span", { class: "badge2 combat" }, "combat") : null,
+          m.catalogue ? el("span", { class: "badge2" }, "catalogue") : null, el("span", { class: "sub" }, m.class || "")),
+        m.name ? el("div", { class: "nm" }, m.name) : null));
     }
-    $("#mapNote").textContent = list.length + " of " + S.allMaps.length + " maps." + (S.allMaps.some((m) => m.thumb) ? " Pictures: the map's contact sheet, last tile (tof-re assets/maps)." : " No pictures here: start the local server with --maps-dir to see them.");
+    const disc = S.allMaps.some((m) => m.disc);
+    $("#mapNote").textContent = list.length + " of " + S.allMaps.length + " maps." + (disc ? " Click a map to see its scene flow." : "") +
+      (S.allMaps.some((m) => m.thumb) ? (disc ? " Pictures: each map's contact sheet from your disc, made by tof-re." : " Pictures: the map's contact sheet, last tile (tof-re assets/maps).")
+        : " No pictures here: start the local server with --maps-dir (or --disc) to see them.");
   };
   $("#mapFilter").oninput = draw; $("#mapCatOnly").onchange = draw;
   draw(); d.showModal();
 }
-async function pickMap(m) {
+async function pickMap(m, newScene) {
   $("#mapDialog").close();
+  if (m.disc && !newScene) return openFlow(m);          // --disc: a map opens its Scene view (flow diagram)
   if (m.map === S.scene.map) return;
   if (!confirm("Start a new scene on map " + m.map + "? Your current scene stays saved only if you Export it.")) return;
   const cat = await api("catalog/" + m.map);
@@ -1258,6 +1265,7 @@ async function init() {
   document.querySelectorAll("#mobileTabs button").forEach((b) => b.onclick = () => setMobileTab(b.dataset.go));
   document.addEventListener("keydown", (e) => {
     if (e.target.matches && e.target.matches("input, textarea, select")) return;
+    if (S.view === "scene") return;          // the Scene view has its own keys (flow.js): Enter selects a card, Escape clears
     if (e.key === "Escape") { hideMenu(); S.arm = S.armWalk = null; $("#stage").classList.remove("arming"); return renderStage(); }
     if (e.ctrlKey && e.key === "z") { e.preventDefault(); undo(); }
     else if (e.ctrlKey && (e.key === "y" || (e.shiftKey && e.key === "Z"))) { e.preventDefault(); redo(); }

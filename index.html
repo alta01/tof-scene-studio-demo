@@ -53,6 +53,7 @@
   <section id="center" class="pane" data-tab="stage">
     <div class="tabs"><button data-view="stage" class="on">Stage</button><button data-view="game">Game</button>
       <button data-view="runs">Run log <span id="runBadge" class="badge" hidden>!</span></button>
+      <button data-view="scene" id="sceneTab" hidden>Scene</button>
       <span id="stageHint" class="muted"></span></div>
     <div id="stageWrap">
       <div id="stageTools">
@@ -80,6 +81,10 @@
       <div id="gameView"></div>
     </div>
     <div id="runsWrap" hidden><div id="runList"></div></div>
+    <div id="sceneWrap" hidden>
+      <div id="sceneBar"></div>
+      <div id="flowBody"><div id="flowScroll"></div><aside id="flowSide"></aside></div>
+    </div>
   </section>
 
   <aside id="inspector" class="pane" data-tab="inspect">
@@ -116,5 +121,6 @@
 </nav>
 <div id="toast" hidden></div>
 <script src="app.js"></script>
+<script src="flow.js"></script>
 </body>
 </html>

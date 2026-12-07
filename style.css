@@ -221,4 +221,148 @@ dialog.wide { width: min(1100px, 96vw); max-height: 90vh; }
   #pip { width: 160px; }
 }
 
+/* ---- Scene view: one quiet node per actor, a detailed event diagram behind a toggle (plan 011 item 2.2) ----
+   Three sizes (12, 14, 17), weights 400 / 500 / 600. A 4px grid; gaps grow with grouping: 8 inside a node, 16 between nodes,
+   32 between wrapped columns, 48 between depth columns, 96 between groups. Tinted neutrals, one accent for selection and focus,
+   hover as an alpha tint, motion at most 175ms on opacity and transform. */
+#center { min-width: 0; }
+#sceneWrap {
+  --s-bg: #13161b; --s-surface: #1a1e25; --s-raise: #222730; --s-line: #2b313b; --s-text: #dfe3ea; --s-text2: #c2c8d3;
+  --s-muted: #9aa2af; --s-accent: #7aa2f7; --s-tint: rgba(223, 227, 234, .06); --s-ease: 120ms ease-out;
+  flex: 1; min-height: 0; display: flex; flex-direction: column; font: 400 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--s-text); background: var(--s-bg);
+}
+#sceneBar { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--s-line); background: var(--s-surface); }
+#sceneBar .sbtop { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+#sceneBar .grow { flex: 1; }
+#flowSummary { margin: 0; font-weight: 500; }
+#sceneBar .combat { font-size: 12px; color: var(--s-muted); }
+#sceneBar button.secondary, #sceneBar button.tertiary { background: transparent; border: 1px solid var(--s-line); border-radius: 6px; padding: 4px 12px;
+  font-weight: 500; font-size: 14px; line-height: 1.5; color: var(--s-text); position: relative; }
+#sceneBar button.tertiary { border-color: transparent; color: var(--s-muted); }
+#sceneBar button.secondary:hover, #sceneBar button.tertiary:hover { background: var(--s-tint); border-color: var(--s-line); color: var(--s-text); }
+#sceneBar button.tertiary:hover { border-color: transparent; }
+#flowLegend { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--s-muted); }
+#flowLegend li { display: inline-flex; align-items: center; gap: 6px; }
+#flowLegend i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+#sceneWrap .seg button { font-size: 14px; }
+#sceneWrap button:focus-visible, #sceneWrap .acard:focus-visible { outline: 2px solid var(--s-accent); outline-offset: 3px; }
+.ico { flex: none; vertical-align: -3px; }
+
+#flowBody { flex: 1; min-height: 0; display: flex; }
+#flowScroll { flex: 1; min-width: 0; overflow: auto; background: var(--s-bg); }
+#flowSide { width: 340px; flex: none; border-left: 1px solid var(--s-line); background: var(--s-surface); overflow: auto; padding: 20px 16px 24px; }
+
+/* the empty state */
+.fempty { height: 100%; min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--s-muted); padding: 24px; }
+.fempty p { margin: 0; max-width: 360px; }
+.fempty .ftitle { font-size: 17px; font-weight: 600; color: var(--s-text2); margin-bottom: 8px; }
+
+/* overview: actor nodes with no chrome at rest; spacing does the grouping */
+#flowCanvas { position: relative; }
+#actorLinks { position: absolute; left: 0; top: 0; pointer-events: none; }
+#actorLinks .aline { fill: none; stroke: var(--s-accent); stroke-width: 1.5; stroke-linecap: round; }
+#actorLinks .ahead-fill { fill: var(--s-accent); }
+#actorLinks .apill { fill: var(--s-raise); stroke: var(--s-accent); stroke-width: 1; }
+#actorLinks .acount { font: 500 12px system-ui, sans-serif; fill: var(--s-text); }
+#actorLinks .alink { animation: fadein 120ms ease-out; }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+#flowSide.actorPanel { animation: fadein 120ms ease-out; }
+.fgroup { position: absolute; display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 0 0 9px; margin: 0; white-space: nowrap; background: none; border: 0; border-radius: 6px; color: var(--s-text); font: 600 14px/24px system-ui, sans-serif; }
+.fgroup .gc { font-size: 12px; font-weight: 400; color: var(--s-muted); }
+button.gbtn { cursor: pointer; padding: 0 8px 0 5px; margin-left: 0; }
+button.gbtn:hover { background: var(--s-tint); }
+button.gbtn .ico { transition: transform 120ms ease-out; }
+button.gbtn[aria-expanded="true"] .ico { transform: rotate(90deg); }
+
+.acard { position: absolute; display: block; text-align: left; padding: 8px; margin: 0; overflow: hidden; background: transparent; color: var(--s-text);
+  border: 1px solid transparent; border-radius: 8px; font: 400 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer; transition: opacity var(--s-ease); }
+.acard::after { content: ""; position: absolute; inset: 0; border-radius: 7px; background: var(--s-tint); opacity: 0; transition: opacity var(--s-ease); pointer-events: none; }
+.acard:hover::after, .acard.sel::after { opacity: 1; }
+.acard.sel { border-color: var(--s-accent); box-shadow: inset 0 0 0 1px var(--s-accent); }
+.acard.dim { opacity: .45; }
+.acard.stub .alabel { color: var(--s-muted); text-decoration: underline dashed; text-decoration-color: var(--s-muted); text-underline-offset: 4px; }
+.acard .ahead { display: flex; align-items: baseline; gap: 8px; height: 24px; white-space: nowrap; }
+.acard .alabel { font-size: 17px; font-weight: 600; line-height: 24px; }
+.acard .asub { font-size: 12px; color: var(--s-muted); overflow: hidden; text-overflow: ellipsis; }
+.acard .cbar, .acard .abar-gap { margin-top: 8px; }
+.acard .abar-gap { height: 4px; }
+.acard .atext { margin-top: 8px; font-size: 12px; line-height: 18px; color: var(--s-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acard .atext.frames { margin-top: 0; }
+.acard .amap { display: flex; align-items: center; gap: 4px; margin-top: 8px; height: 20px; font-size: 12px; color: var(--s-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* a thin composition bar: segment widths follow the step counts of each class */
+.cbar { display: flex; gap: 1px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--s-line); }
+.cbar i { flex: 1 1 0; min-width: 2px; }
+
+/* the right panel: the selected actor and its events */
+#flowSide .phead { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+#flowSide h2 { margin: 0; font-size: 17px; font-weight: 600; line-height: 24px; text-transform: none; letter-spacing: 0; color: var(--s-text); display: block; }
+#flowSide .pclose { background: transparent; border: 0; border-radius: 6px; color: var(--s-muted); width: 32px; height: 32px; padding: 0; margin: -4px -8px 0 0; display: inline-flex; align-items: center; justify-content: center; }
+#flowSide .pclose:hover { background: var(--s-tint); color: var(--s-text); }
+#flowSide .psub { margin: 4px 0 0; font-size: 12px; color: var(--s-muted); }
+#flowSide .plinks { margin: 8px 0 0; color: var(--s-muted); }
+#flowSide .tlink { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--s-text); text-decoration: underline dotted; text-underline-offset: 3px; border-radius: 2px; }
+#flowSide .tlink:hover { text-decoration-style: solid; }
+#flowSide .pmix { margin-top: 16px; }
+#flowSide .pmix .psub { margin-top: 8px; }
+.hlist { list-style: none; margin: 24px 0 0; padding: 0; }
+.hrow { border-top: 1px solid var(--s-line); }
+.hbtn { display: grid; grid-template-columns: 1fr auto 40px; column-gap: 8px; row-gap: 8px; align-items: center; width: 100%; text-align: left; margin: 0;
+  padding: 8px; border: 0; border-radius: 6px; background: transparent; font: 400 14px/1.5 system-ui, sans-serif; color: var(--s-text); }
+.hbtn:hover { background: var(--s-tint); border: 0; }
+.hrow.open .hbtn { background: var(--s-raise); }
+.hbtn .hname { font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
+.hbtn .hname .ico, .lbtn .ico { color: var(--s-muted); transition: transform 120ms ease-out; vertical-align: 0; }
+.hrow.open .hname .ico, .lg.open .lbtn .ico { transform: rotate(90deg); }
+.hbtn .hlen { font-size: 12px; color: var(--s-muted); font-variant-numeric: tabular-nums; }
+.hbtn .otag { font-size: 12px; color: var(--s-text2); text-align: right; }
+.hbtn .cbar { grid-column: 1 / -1; }
+.hbody { padding: 4px 0 12px; }
+ol.steps { list-style: none; margin: 0; padding: 0; }
+ol.steps > li { border-bottom: 1px solid rgba(43, 49, 59, .6); }
+ol.steps > li.rd, ol.steps > li.un { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 8px; align-items: baseline; }
+ol.steps .rtx { font-size: 14px; line-height: 20px; }
+ol.steps .raw { font: 400 12px/18px ui-monospace, Consolas, monospace; color: var(--s-muted); overflow-wrap: anywhere; }
+ol.steps li.un .raw { color: var(--s-text2); }
+ol.steps .cl { grid-column: 2; grid-row: 1; font-size: 12px; color: var(--s-muted); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+ol.steps .cl i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+ol.steps li.un .cl { grid-row: 1; }
+ol.steps .lbtn { display: flex; align-items: center; gap: 4px; width: 100%; background: none; border: 0; border-radius: 6px; padding: 4px 8px; margin: 0; text-align: left; font: 400 12px/18px system-ui, sans-serif; color: var(--s-muted); }
+ol.steps .lbtn:hover { background: var(--s-tint); color: var(--s-text); }
+ol.steps .lraw { list-style: none; margin: 0; padding: 0 8px 8px 28px; font: 400 12px/18px ui-monospace, Consolas, monospace; color: var(--s-muted); }
+ol.steps .lraw li { overflow-wrap: anywhere; }
+ol.steps li.cur { background: var(--s-raise); outline: 1px solid var(--s-accent); }
+
+/* detailed mode: every event with its steps and links (the earlier diagram) */
+#flowSvg { display: block; }
+#flowSvg .flabel { font: 600 12px system-ui, sans-serif; fill: var(--s-text); pointer-events: none; }
+#flowSvg .flabel.muted { fill: var(--s-muted); font-weight: 400; }
+#flowSvg .fnode { cursor: pointer; }
+#flowSvg .fnode:hover .fbox, #flowSvg .fnode.on .fbox { stroke: var(--s-accent); stroke-width: 2; }
+#flowSvg .band.inferred { opacity: .95; }
+#flowSvg .flink { transition: stroke-opacity 120ms; }
+#flowSvg.focus .flink { stroke-opacity: .12; }
+#flowSvg.focus .flink.hl { stroke-opacity: 1; stroke-width: 2.2; }
+#flowSvg.focus .ftag { opacity: .35; }
+#flowSvg.focus .ftag.hl { opacity: 1; }
+#flowSide.detailPanel h2 { margin: 0; font-size: 17px; font-weight: 600; text-transform: none; letter-spacing: 0; display: block; color: var(--s-text); }
+#flowKinds .lgk { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--s-muted); }
+#flowKinds .lgk span { display: inline-flex; gap: 4px; align-items: center; }
+#flowSteps { margin-top: 16px; }
+#flowSteps ol.steps { margin-top: 8px; }
+.mapTile .nm { padding: 0 8px 5px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge2.combat { color: var(--err); border-color: var(--err); }
+
+/* on a desktop the Scene view takes the whole centre: no Scenes sidebar, step timeline or inspector, and no editor toolbar */
+@media (min-width: 901px) {
+  body[data-view="scene"] #timeline, body[data-view="scene"] #inspector, body[data-view="scene"] #library { display: none; }
+  body[data-view="scene"] #work { grid-template-columns: minmax(0, 1fr); }
+}
+body[data-view="scene"] #top .actions, body[data-view="scene"] #top .actions button, body[data-view="scene"] #stageHint { display: none; }
+@media (max-width: 900px) { #flowBody { flex-direction: column; } #flowSide { width: auto; border-left: 0; border-top: 1px solid var(--s-line); max-height: 45%; } }
+@media (prefers-reduced-motion: reduce) {
+  #sceneWrap *, #sceneWrap *::before, #sceneWrap *::after { transition: none !important; animation: none !important; }
+}
+
 [hidden] { display: none !important; }
