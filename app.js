@@ -21,7 +21,7 @@ async function api(path, body) {
   }
   if (path === "check") return { errors: [], warnings: [], estimates: [], demo: true, readonly: body && body.readonly };
   if (body !== undefined) return { error: "not available in the demo site" };
-  const r = await fetch("api/" + path.replace(/\//g, "_") + ".json");
+  const r = await fetch("api/" + path.replace(/\//g, "_") + ".json", { cache: "no-cache" });
   return r.ok ? r.json() : null;
 }
 const SVG = "http://www.w3.org/2000/svg";

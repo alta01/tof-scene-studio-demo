@@ -466,7 +466,7 @@ async function openFlow(m) {
   setView("scene");
   try {
     const url = STATIC_DEMO ? "api/timeline_" + m.map + ".json" : "/api/timeline/" + encodeURIComponent(m.map);
-    const r = await fetch(url), body = await r.json();
+    const r = await fetch(url, { cache: "no-cache" }), body = await r.json();
     if (req !== F.req) return;
     if (!r.ok) F.error = body.error || "the studio could not read this map";
     else F.data = body;
@@ -496,7 +496,8 @@ function renderFlow() {
   const m = F.map, bar = $("#sceneBar"), host = $("#flowScroll"), side = $("#flowSide");
   bar.textContent = ""; host.textContent = ""; side.textContent = ""; side.hidden = true; side.className = ""; F.model = null;
   document.body.dataset.flow = F.all ? "all" : "actors";
-  if (!m) { host.append(el("div", { class: "fempty" }, el("p", { class: "ftitle" }, "No map yet."), el("p", {}, "Pick a map (Library > Map > Choose) to see how its event script fits together."))); return; }
+  if (!m) { host.append(el("div", { class: "fempty" }, el("p", { class: "ftitle" }, "No map yet."), el("p", {}, "Pick a map to see how its event script fits together."),
+    el("button", { class: "fpick", onclick: openMapDialog }, "Choose a map"))); return; }
   const v = flowView();
   const top = el("div", { class: "sbtop" });
   if (v) F.model = actorModel(v, F.bgOpen);
@@ -602,5 +603,9 @@ function wireFlow() {
     if (S.view === "scene" && !F.all && F.data && F.model && Math.abs(flowAvail() - F.model.avail) > 8) rebuildOverview();
   }, 120); });
   $("#sceneTab").onclick = () => setView("scene");
+  api("maps").then((rows) => {          // the same rows the map picker uses (it reads S.allMaps first)
+    if (!S.allMaps) S.allMaps = rows || [];
+    if (S.allMaps.some((m) => m.disc)) $("#sceneTab").hidden = false;
+  });
 }
 wireFlow();
