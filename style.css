@@ -266,6 +266,11 @@ dialog.wide { width: min(1100px, 96vw); max-height: 90vh; }
 #actorLinks .apill { fill: var(--s-bg); stroke: var(--s-accent); stroke-width: 1; }
 #actorLinks .acount { font: 500 12px system-ui, sans-serif; fill: var(--s-text); }
 #actorLinks .alink { animation: fadein 120ms ease-out; }
+/* an invisible wide stroke under each arrow takes the hover; pills and text never take the pointer */
+#actorLinks .ahit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; }
+#actorLinks .apill, #actorLinks .acount { pointer-events: none; transition: opacity 120ms ease-out; }
+#actorLinks .quiet .alink:not(:hover) .apill, #actorLinks .quiet .alink:not(:hover) .acount { opacity: 0; }
+#actorLinks .quiet .alink:hover .aline { stroke-width: 2.5; }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
 #flowSide.actorPanel { animation: fadein 120ms ease-out; }
 .fgroup { position: absolute; display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 0 0 9px; margin: 0; white-space: nowrap; background: none; border: 0; border-radius: 6px; color: var(--s-text); font: 600 14px/24px system-ui, sans-serif; }
@@ -330,6 +335,10 @@ ol.steps .cl { grid-column: 2; grid-row: 1; font-size: 12px; color: var(--s-mute
 ol.steps .cl i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
 ol.steps li.un .cl { grid-row: 1; }
 ol.steps .shotnote { grid-column: 1 / -1; margin: 4px 0 0; font-size: 12px; line-height: 18px; color: var(--s-muted); }
+ol.steps .playrow { grid-column: 1 / -1; margin-top: 4px; font-size: 12px; color: var(--s-muted); }
+ol.steps .playbtn { font: inherit; padding: 1px 8px; color: var(--s-muted); background: transparent; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; opacity: .8; }
+ol.steps .playbtn:hover { opacity: 1; }
+ol.steps .playmsg { margin-left: 8px; }
 ol.steps .shotlink { grid-column: 1 / -1; display: block; margin-top: 8px; border-radius: 4px; }
 ol.steps .shot { display: block; max-width: 100%; height: auto; border-radius: 4px; background: var(--s-tint); }
 ol.steps .lbtn { display: flex; align-items: center; gap: 4px; width: 100%; background: none; border: 0; border-radius: 6px; padding: 4px 8px; margin: 0; text-align: left; font: 400 12px/18px system-ui, sans-serif; color: var(--s-muted); }
@@ -357,6 +366,12 @@ ol.steps li.cur { background: var(--s-raise); outline: 1px solid var(--s-accent)
 #flowSteps ol.steps { margin-top: 8px; }
 .mapTile .nm { padding: 0 8px 5px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge2.combat { color: var(--err); border-color: var(--err); }
+#mapGrid h3.mapArea { grid-column: 1 / -1; justify-content: flex-start; gap: 0; text-transform: none; letter-spacing: 0; font-size: 13px;
+  margin: 10px 0 0; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+#mapGrid h3.mapArea:first-child { margin-top: 0; }
+.mapArea > span:first-child { color: var(--accent); font-weight: 600; }
+.mapArea .n { color: var(--muted); font-weight: 400; white-space: pre; }
+.mapTile .nm.guess { font-style: italic; }
 
 /* on a desktop the Scene view takes the whole centre: no Scenes sidebar, step timeline or inspector, and no editor toolbar */
 @media (min-width: 901px) {
@@ -368,5 +383,65 @@ body[data-view="scene"] #top .actions, body[data-view="scene"] #top .actions but
 @media (prefers-reduced-motion: reduce) {
   #sceneWrap *, #sceneWrap *::before, #sceneWrap *::after { transition: none !important; animation: none !important; }
 }
+
+/* editing a disc scene (plan 011 item 5.4): marks are amber edited, green new, grey deleted; red is reserved for conflicts (D15) */
+:root { --mk-edited: #e8a33d; --mk-new: #57ab5a; --mk-conflict: #e5534b; --mk-gone: #8b919b; }
+#sceneBar .sbproj { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--s-muted); }
+#sceneBar .sbproj .plabel { display: inline-flex; align-items: center; gap: 6px; }
+#sceneBar .sbproj select, #sceneBar .sbproj input { font-size: 13px; padding: 3px 8px; }
+#sceneBar .sbproj input { width: 190px; }
+#sceneBar .sbproj .unsaved { color: var(--s-text2); }
+#sceneBar .sbproj button.small { font-size: 13px; }
+.emsg { color: #e0a090; font-size: 12px; }
+.enote { color: var(--s-muted); font-size: 12px; }
+.mkkey { display: inline-flex; align-items: center; gap: 6px; }
+.kd { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.kd.mk-edited { background: var(--mk-edited); } .kd.mk-new { background: var(--mk-new); } .kd.mk-gone { background: var(--mk-gone); }
+ol.steps > li.pick { cursor: pointer; }
+ol.steps > li.pick:hover, ol.steps li.pick:focus-visible { background: var(--s-tint); outline: none; }
+ol.steps li.pick:focus-visible { box-shadow: inset 0 0 0 2px var(--s-accent); }
+ol.steps li.lraw-item, .lraw li.pick { cursor: pointer; }
+ol.steps > li.mk-edited, .lraw li.mk-edited { box-shadow: inset 3px 0 0 var(--mk-edited); }
+ol.steps > li.mk-new { box-shadow: inset 3px 0 0 var(--mk-new); }
+ol.steps > li.mk-deleted { box-shadow: inset 3px 0 0 var(--mk-gone); opacity: .7; }
+ol.steps > li.mk-deleted .rtx, ol.steps > li.mk-deleted .raw { text-decoration: line-through; color: var(--s-muted); }
+ol.steps > li.cur { box-shadow: inset 0 0 0 1px var(--s-accent); }
+ol.steps > li.cur.mk-edited { box-shadow: inset 3px 0 0 var(--mk-edited), inset 0 0 0 1px var(--s-accent); }
+ol.steps .mk { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px; border: 1px solid currentColor; text-decoration: none; }
+ol.steps .mk-edited { color: var(--mk-edited); } ol.steps .mk-new { color: var(--mk-new); } ol.steps .mk-deleted { color: var(--mk-gone); }
+.acard .amark, .amark { position: absolute; top: 9px; right: 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--mk-edited); }
+#flowSide .eprops { position: sticky; top: -20px; z-index: 2; margin: -20px -16px 12px; padding: 14px 16px 12px; background: var(--s-raise);
+  border-bottom: 1px solid var(--s-line); box-shadow: 0 6px 12px rgba(0, 0, 0, .25); }
+#flowSide .eprops h3 { margin: 0; font-size: 14px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--s-text); display: block; }
+#flowSide .eprops .psub { margin: 4px 0 0; }
+#flowSide .eprops .mkline.mk-edited { color: var(--mk-edited); } #flowSide .eprops .mkline.mk-new { color: var(--mk-new); }
+#flowSide .eprops .mkline.mk-deleted { color: var(--mk-gone); }
+#flowSide .eprops .elabel { display: block; margin: 10px 0 4px; font-size: 12px; color: var(--s-muted); }
+#flowSide .eprops .erow { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+#flowSide .eprops input[type=number] { width: 96px; }
+#flowSide .eprops textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+#flowSide .eprops .help { margin: 6px 0 0; font-size: 12px; color: var(--s-muted); }
+#flowSide .eprops button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* the map picker's rings */
+.mapTile.ring { border-width: 2px; }
+.mapTile.ring-edited { border-color: var(--mk-edited); box-shadow: 0 0 0 1px var(--mk-edited); }
+.mapTile.ring-new { border-color: var(--mk-new); box-shadow: 0 0 0 1px var(--mk-new); }
+.mapTile.ring-conflict { border-color: var(--mk-conflict); box-shadow: 0 0 0 1px var(--mk-conflict); }
+.mapTile .ringtags { position: absolute; left: 4px; top: 4px; display: flex; gap: 4px; z-index: 1; }
+.ringtag { font-size: 10px; line-height: 14px; padding: 0 6px; border-radius: 7px; background: rgba(13, 17, 23, .85); border: 1px solid currentColor; }
+.ringtag.ring-edited { color: var(--mk-edited); } .ringtag.ring-new { color: var(--mk-new); } .ringtag.ring-conflict { color: var(--mk-conflict); }
+
+/* save and history dialogs */
+#saveDialog { min-width: 360px; }
+#saveDialog input { width: 100%; box-sizing: border-box; margin-top: 4px; }
+#saveErr { min-height: 16px; margin-top: 6px; }
+#histList { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; }
+#histList .hrow2 { display: flex; align-items: center; gap: 12px; padding: 8px 4px; border-top: 1px solid var(--line); }
+#histList .hrow2 .hmain { flex: 1; min-width: 0; }
+#histList .htag { font-weight: 600; overflow-wrap: anywhere; }
+#histList .hcur { margin-left: 8px; font-size: 11px; color: var(--ok); border: 1px solid var(--ok); border-radius: 8px; padding: 0 6px; }
+#histList .hsub { font-size: 12px; color: var(--muted); }
+#histList .hrow2.current { background: rgba(122, 162, 247, .08); }
 
 [hidden] { display: none !important; }

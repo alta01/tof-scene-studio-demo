@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scene Studio</title>
-<link rel="stylesheet" href="style.css?v=cc71c681fd">
+<link rel="stylesheet" href="style.css?v=94902c96a5">
 </head>
 <body>
 <header id="top">
@@ -29,11 +29,24 @@
 
 <dialog id="mapDialog" class="wide">
   <div class="row" style="align-items:center"><h3 style="margin:0;flex:1">Pick a map</h3>
-    <input id="mapFilter" placeholder="Filter: id or class" style="width:180px">
+    <input id="mapFilter" placeholder="Filter: id, class or name" style="width:180px">
     <label class="muted" style="font-size:12px"><input id="mapCatOnly" type="checkbox" style="width:auto"> with catalogue</label>
     <button id="mapClose" class="small">Close</button></div>
   <div id="mapNote" class="muted" style="font-size:12px;margin-top:6px"></div>
   <div id="mapGrid"></div>
+</dialog>
+<dialog id="saveDialog">
+  <h3>Save your changes</h3>
+  <p class="muted" id="saveInfo"></p>
+  <label for="saveTagline">Name this version</label>
+  <input id="saveTagline" maxlength="60" placeholder="for example: shorter wait before the door" autocomplete="off">
+  <div id="saveErr" class="emsg" role="alert"></div>
+  <div class="row" style="margin-top:14px;justify-content:flex-end"><button id="saveCancel">Cancel</button><button id="saveOk" class="primary">Save</button></div>
+</dialog>
+<dialog id="histDialog" class="wide">
+  <div class="row" style="align-items:center"><h3 id="histTitle" style="margin:0;flex:1">History</h3><button id="histClose" class="small">Close</button></div>
+  <div id="histMsg" class="muted" style="font-size:12px;margin:6px 0 8px"></div>
+  <ol id="histList"></ol>
 </dialog>
 <div id="ctxMenu" hidden role="menu"></div>
 
@@ -120,7 +133,9 @@
   <button data-go="inspect">Inspect</button><button data-go="library">Library</button>
 </nav>
 <div id="toast" hidden></div>
-<script src="app.js?v=405c0a399e"></script>
-<script src="flow.js?v=102f9a2c58"></script>
+<script src="app.js?v=8fa97b4a35"></script>
+<script src="flow.js?v=116c4296b8"></script>
+<script src="demo.js?v=5263c0b313"></script>
+<script src="edit.js?v=160575648b"></script>
 </body>
 </html>

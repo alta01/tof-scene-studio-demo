@@ -270,8 +270,9 @@ function arrowPath(a, b) {
   return { d: "M" + sx + " " + sy + " C" + c1x + " " + sy + " " + c2x + " " + ty + " " + tx + " " + ty, at };
 }
 
-// Where a pill of w x 20 can sit on the curve without touching any card: the middle first, then outward. If none is clear, the
-// least-covered spot (the arrows run under the cards, so what a card covers stays hidden rather than crossing its text).
+// Where a pill of w x 20 can sit on the curve without touching any card or pill already placed (both are {x, y, w, h} boxes in
+// `cards`): the middle first, then outward. If none is clear, the least-covered spot (the arrows run under the cards, so what a
+// card covers stays hidden rather than crossing its text).
 function labelSpot(p, w, cards) {
   let best = null;
   for (const t of [.5, .4, .6, .3, .7, .2, .8, .12, .88]) {
@@ -311,6 +312,7 @@ function actorCard(a) {
   else card.append(compBar(a.counts), el("div", { class: "atext" }, actorSummary(a)));
   if (a.maps.length) card.append(el("div", { class: "amap", title: a.maps.join(", ") }, icon("arrow"),
     "map " + a.maps[0] + (a.maps.length > 1 ? " +" + (a.maps.length - 1) + " more" : "")));
+  if (editActorMarked(a.id)) card.append(el("i", { class: "amark", title: "Has changes you made" }));
   return card;
 }
 
@@ -341,13 +343,16 @@ function applyActorFocus() {
   const act = actorActive(); layer.textContent = "";
   const shown = act ? M.links.filter((l) => (l.from === act || l.to === act) && !M.byId.get(l.from).hidden && !M.byId.get(l.to).hidden) : [];
   const near = new Set(act ? [act] : []);
+  const obstacles = M.cards.filter((c) => !c.hidden);          // each placed pill joins these, so pills never sit on each other
+  layer.classList.toggle("quiet", !!F.sel);          // a selected actor: a pill shows only while its arrow is hovered
   for (const l of shown) {
     const a = M.byId.get(l.from), b = M.byId.get(l.to), p = arrowPath(a, b); near.add(l.from); near.add(l.to);
     const g = svg("g", { class: "alink", "data-from": l.from, "data-to": l.to, "data-n": l.n });
-    g.append(svg("path", { d: p.d, class: "aline", "marker-end": "url(#aArrow)" }));
+    g.append(svg("path", { d: p.d, class: "ahit" }), svg("path", { d: p.d, class: "aline", "marker-end": "url(#aArrow)" }));
     if (l.n > 1) {
-      const label = l.n + " links", w = label.length * 6.4 + 12, sp = labelSpot(p, w, M.cards.filter((c) => !c.hidden));
-      g.append(svg("rect", { x: sp.mx - w / 2, y: sp.my - 10, width: w, height: 20, rx: 10, class: "apill" }));
+      const label = l.n + " links", w = label.length * 6.4 + 12, sp = labelSpot(p, w, obstacles);
+      const pill = { x: sp.mx - w / 2, y: sp.my - 10, w, h: 20 }; obstacles.push(pill);
+      g.append(svg("rect", { x: pill.x, y: pill.y, width: w, height: 20, rx: 10, class: "apill" }));
       const t = svg("text", { x: sp.mx, y: sp.my + 4, "text-anchor": "middle", class: "acount" }); t.textContent = label; g.append(t);
     }
     layer.append(g);
@@ -372,7 +377,7 @@ function rebuildOverview(focusBg) {
 }
 
 function selectActor(id) {
-  F.sel = id === F.sel ? null : id; F.hover = null;
+  F.sel = id === F.sel ? null : id; F.hover = null; E.sel = null;
   const M = F.model, a = F.sel && M.byId.get(F.sel);
   F.openH = a ? firstReadable(a) : null;
   // a selected actor shows all its links: reveal the Background if one of them ends there
@@ -398,51 +403,105 @@ function renderActorPanel() {
     plural(a.handlers.length, "event") + " · " + actorFrames(a)));
   const line = (lead, ids, none) => el("p", { class: "plinks" }, ids.length ? [lead + " ", ...linkBtns(ids)] : none);
   side.append(el("p", { class: "psub" }, F.moments ? "Pictures: " + plural(F.moments.frames.length, "moment") + " from entering the map" :
-    "No pictures yet: run tof-re tools.scene.studio moments --map 0x" + F.map.map.replace(/^0x0*/i, "")));
+    (STATIC_DEMO ? "Pictures of each step come from your own game in the local studio." :
+      "No pictures yet: run tof-re tools.scene.studio moments --map 0x" + F.map.map.replace(/^0x0*/i, ""))));
   side.append(line("Started by", ins, "Not started by another actor"), line("Starts", outs, "Starts no other actor"));
   if (a.maps.length) side.append(el("p", { class: "plinks" }, "Changes map to " + a.maps.join(", ")));
   if (!a.stub) side.append(el("div", { class: "pmix" }, compBar(a.counts), el("p", { class: "psub" }, actorSummary(a))));
   const list = el("ul", { class: "hlist" });
   for (const h of a.handlers) list.append(handlerRow(h));
+  const props = editProps();          // edit.js: the selected step's controls
+  if (props) side.append(props);
   side.append(list);
 }
 
 // The steps of one event. A readable step shows its reading as the main text and the raw code small beneath it. Runs of logic
 // (class flow with no reading, labels included) fold into one quiet row. Unread steps keep their raw code and say so.
 function stepRows(h) {
+  const route = routeFor(h), note = routeNote(h, route);
+  return note ? el("div", { class: "hsteps" }, note, stepList(h, route)) : stepList(h, route);
+}
+
+// A recorded route (tof-re `record`) that plays after the warp and reaches this event: F.moments.routes[<event name>], or null.
+function routeFor(h) {
+  const r = F.moments && F.moments.routes && F.moments.routes[h.name];
+  return r && typeof r === "object" ? r : null;
+}
+
+// The frame a step ran at: the route's timing for an event that has a route (plain timing as the fallback), else the plain warp's.
+function stepFrame(s, route, event) {
+  const v = flowView(), at = route && route.at && v && route.at[String(v.s5)];
+  return at && Number.isInteger(at[String(s.i)]) ? { frame: at[String(s.i)], route, event } : { frame: s.at, route: null, event: null };
+}
+
+// One quiet note above an event's steps: which route reached it, or how to record one when nothing timed it.
+function routeNote(h, route) {
+  if (route) return el("p", { class: "psub" }, "reached by route " + h.name);
+  if (STATIC_DEMO || !F.moments || h.name === "entry" || h.steps.some((s) => Number.isInteger(s.at))) return null;
+  return el("p", { class: "psub" }, "needs a route: py -3.14 -m tools.scene.studio record --map 0x" + F.map.map.replace(/^0x0*/i, "") + " --event " + h.name);
+}
+
+function stepList(h, route) {
   const ol = el("ol", { class: "steps" });
   let run = [];
   const seen = new Set();          // one picture (or note) per frame in an event: later steps at the same frame add nothing
   const flush = () => { if (run.length) ol.append(logicRun(run)); run = []; };
-  for (const s of h.steps) {
-    if (s.class === "flow" && !s.reading) { run.push(s); continue; }
+  for (const en of editEntries(h)) {          // edit.js: the extracted steps, or your edited ones with their marks (docs/SPEC.md)
+    const s = en.s;
+    if (!en.mark && !en.deleted && s.class === "flow" && !s.reading) { run.push(en); continue; }
     flush();
     const word = classWord(s.class).toLowerCase() + (s.inferred ? " · inferred" : ""), dot = el("i", { style: "background:" + (FLOW_CLASS_COLOUR[s.class] || FLOW_CLASS_COLOUR.unclassified) });
-    const shot = seen.has(s.at) ? null : stepPicture(s);
-    seen.add(s.at);
-    if (s.reading) ol.append(el("li", { class: "rd", "data-i": s.i, "data-class": s.class, title: s.op },
-      el("div", { class: "rtx" }, s.reading), el("div", { class: "raw" }, s.text), el("span", { class: "cl" }, dot, word), shot));
-    else ol.append(el("li", { class: "un", "data-i": s.i, "data-class": s.class, title: s.op },
-      el("div", { class: "raw" }, s.text), el("span", { class: "cl" }, dot, s.class === "unclassified" ? "not read yet" + (s.inferred ? " · inferred" : "") : word), shot));
+    const badge = en.deleted ? el("span", { class: "mk mk-deleted", title: "Deleted by your project" }, "deleted") : en.mark ? el("span", { class: "mk mk-" + en.mark, title: "Changed by your project" }, en.mark) : null;
+    const at = stepFrame(s, route, h.name), key = (at.route ? "r" : "") + at.frame;
+    const shot = en.deleted || seen.has(key) ? null : [stepPicture(s, at), playButton(at)];
+    if (!en.deleted) seen.add(key);
+    const ov = editRowText(en), reading = ov ? ov.reading : s.reading, raw = ov ? ov.raw : s.text;
+    let li;
+    if (reading) li = el("li", { class: "rd", "data-i": s.i, "data-class": s.class, title: s.op },
+      el("div", { class: "rtx" }, reading), el("div", { class: "raw" }, raw), el("span", { class: "cl" }, badge, dot, word), shot);
+    else li = el("li", { class: "un", "data-i": s.i, "data-class": s.class, title: s.op },
+      el("div", { class: "raw" }, raw), el("span", { class: "cl" }, badge, dot, s.class === "unclassified" ? "not read yet" + (s.inferred ? " · inferred" : "") : word), shot);
+    editWire(li, en);
+    ol.append(li);
   }
   flush();
   return ol;
 }
 
 // The picture a step ran at (plan 011 item 3.3), or one quiet line saying why there is none. Steps without `at` get nothing.
-function stepPicture(s) {
-  if (!Number.isInteger(s.at)) return null;
-  const mo = F.moments;
-  if (!mo) return el("p", { class: "shotnote" }, "ran at frame " + s.at);
-  if ((mo.dark || []).includes(s.at)) return el("p", { class: "shotnote" }, "screen still faded out (frame " + s.at + ")");
-  if (!mo.frames.includes(s.at)) return el("p", { class: "shotnote" }, "no picture for frame " + s.at);
-  const url = (STATIC_DEMO ? "api/moment_" : "/api/moment/") + F.map.map.replace(/^0x/i, "") + (STATIC_DEMO ? "_" : "/") + s.at + ".png";
-  const img = el("img", { class: "shot", src: url, loading: "lazy", alt: s.reading || s.text || "Screen at frame " + s.at });
-  return el("a", { class: "shotlink", href: url, target: "_blank", rel: "noopener", title: "Open full size (frame " + s.at + ")" }, img);
+function stepPicture(s, at) {
+  const frame = at ? at.frame : s.at, route = at ? at.route : null;
+  if (!Number.isInteger(frame)) return null;
+  const mo = route || F.moments;          // a route has its own frames, dark list and picture folder
+  if (!mo) return el("p", { class: "shotnote" }, "ran at frame " + frame);
+  if ((mo.dark || []).includes(frame)) return el("p", { class: "shotnote" }, "screen still faded out (frame " + frame + ")");
+  if (!mo.frames.includes(frame)) return el("p", { class: "shotnote" }, "no picture for frame " + frame);
+  const url = (STATIC_DEMO ? "api/moment_" : "/api/moment/") + F.map.map.replace(/^0x/i, "") + (STATIC_DEMO ? "_" : "/") +
+    (route ? at.event + "/" : "") + frame + ".png";
+  const img = el("img", { class: "shot", src: url, loading: "lazy", alt: s.reading || s.text || "Screen at frame " + frame });
+  return el("a", { class: "shotlink", href: url, target: "_blank", rel: "noopener", title: "Open full size (frame " + frame + ")" }, img);
+}
+
+// "Play from here": ask the local server to open the game at this frame (tof-re `play`). Not offered in the static demo.
+function playButton(at) {
+  if (STATIC_DEMO || !Number.isInteger(at.frame)) return null;
+  const msg = el("span", { class: "playmsg" });
+  const btn = el("button", { class: "playbtn", type: "button", title: "Open the game at frame " + at.frame + " and play from there" }, "Play from here");
+  btn.onclick = async () => {
+    msg.textContent = "";
+    const mine = editPlayInfo();          // preview with your mods: the server adds the launcher's set and your saved project (edit.js)
+    try {
+      const r = await fetch("/api/play", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ map: F.map.map, at: at.frame, event: at.route ? at.event : null, project: mine.project }) });
+      const j = await r.json().catch(() => ({}));
+      msg.textContent = r.status === 202 ? "the game window is opening…" + (mine.unsaved ? " (your unsaved edits are not in it: Save first)" : "") : (j.error || "could not start the game (" + r.status + ")");
+    } catch (e) { msg.textContent = String(e); }
+  };
+  return el("div", { class: "playrow" }, btn, msg);
 }
 
 function logicRun(run) {
-  const li = el("li", { class: "lg" }), raw = el("ul", { class: "lraw" }, run.map((s) => el("li", { "data-i": s.i, title: s.op }, s.text)));
+  const li = el("li", { class: "lg" }), raw = el("ul", { class: "lraw" }, run.map((en) => { const r = el("li", { "data-i": en.s.i, title: en.s.op }, en.s.text); editWire(r, en); return r; }));
   raw.hidden = true;
   const btn = el("button", { class: "lbtn", type: "button", "aria-expanded": "false" }, icon("chevron"), plural(run.length, "logic step"));
   btn.onclick = () => { const on = raw.hidden; raw.hidden = !on; li.classList.toggle("open", on); btn.setAttribute("aria-expanded", on ? "true" : "false"); };
@@ -496,6 +555,7 @@ async function openFlow(m) {
       if (mo && Array.isArray(mo.frames)) F.moments = mo;
     } catch (e) { if (req !== F.req) return; }
   }
+  if (F.data) { await editOpenMap(m); if (req !== F.req) return; }          // edit.js: your project's edited view of this map
   renderFlow();
 }
 
@@ -540,6 +600,7 @@ function renderFlow() {
     title: F.all ? "Back to one node per actor" : "Draw every event with its steps and links",
     onclick: () => { F.all = !F.all; F.pinned = F.hover = null; renderFlow(); } }, F.all ? "Back to actors" : "Show all events"));
   bar.append(top); if (v) bar.append(flowLegend());
+  if (v) { const eb = editBarEl(); if (eb) bar.append(eb); }
   if (F.error || !v) {
     const none = F.error === "no event script";
     host.append(none
@@ -576,6 +637,8 @@ function renderFlowSide() {
     sw.append(ln); kinds.append(el("span", { title: w.label }, sw, k));
   }
   side.append(el("div", { id: "flowKinds" }, kinds, el("p", { class: "psub" }, "Box width is the event's length in frames. A jagged yellow edge: its length waits on the game. Hatched band: reading inferred.")));
+  const props = editProps();
+  if (props) side.append(props);
   const name = flowShown(), h = v && v.handlers.find((x) => x.name === name);
   const list = el("div", { id: "flowSteps" });
   if (h) {
@@ -605,6 +668,7 @@ function wireFlow() {
   scroll.addEventListener("click", (e) => {
     if (!F.all) {
       if (e.target.closest && e.target.closest("#flowBg")) { F.bgOpen = !F.bgOpen; rebuildOverview(true); return; }
+      if (e.target.closest && e.target.closest(".alink")) return;          // hovering an arrow for its pill is not blank ground
       const c = card(e.target);
       if (c) selectActor(c); else if (F.sel) selectActor(F.sel);          // blank ground clears
       return;

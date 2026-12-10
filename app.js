@@ -1154,20 +1154,40 @@ function copyScene() {
 }
 async function openMapDialog() {
   if (!S.allMaps) S.allMaps = (await api("maps")) || [];
+  await editLoadStatus();          // edit.js: which maps your projects changed (the rings); a failure just means no rings
   const d = $("#mapDialog"), grid = $("#mapGrid");
   const draw = () => {
     grid.textContent = "";
     const q = $("#mapFilter").value.trim().toLowerCase(), catOnly = $("#mapCatOnly").checked;
-    const list = S.allMaps.filter((m) => (!catOnly || m.catalogue) && (!q || (m.map + " " + (m.class || "") + " " + (m.title || "")).toLowerCase().includes(q)));
+    const areas = S.allMaps.some((m) => m.area);          // tof-re names: group under area headings (the demo has none)
+    const list = S.allMaps.filter((m) => (!catOnly || m.catalogue) &&
+      (!q || (m.map + " " + (m.class || "") + " " + (m.title || "") + " " + (m.name || "") + " " + (m.area || "") + " " + (m.place || "")).toLowerCase().includes(q)));
+    if (areas) {
+      const ord = (m) => (typeof m.area_order === "number" ? m.area_order : 1e9);          // unnamed maps last
+      list.sort((a, b) => ord(a) - ord(b) || a.map.localeCompare(b.map));
+    }
+    const perArea = {};
+    if (areas) for (const m of list) perArea[m.area || ""] = (perArea[m.area || ""] || 0) + 1;
+    let lastArea = null;
     for (const m of list) {
+      if (areas && (m.area || "") !== lastArea) {
+        lastArea = m.area || "";
+        grid.append(el("h3", { class: "mapArea" }, el("span", {}, lastArea || "Other maps"),
+          el("span", { class: "n" }, " · " + perArea[lastArea] + (perArea[lastArea] === 1 ? " map" : " maps"))));
+      }
       const thumb = el("div", { class: "thumb" }, m.thumb ? el("img", { src: m.thumb, loading: "lazy", alt: "" }) : el("div", { class: "none" }, "no picture"));
-      grid.append(el("button", { class: "mapTile" + (m.map === S.scene.map ? " on" : ""), title: m.title || "", onclick: () => pickMap(m) },
+      const guess = m.named === "proposed", label = (areas && m.place) || m.name;
+      const tip = (areas ? m.name || m.title || "" : m.title || "") + (guess ? ". Proposed name, not yet confirmed." : "");
+      const ring = mapRing(m);          // edit.js: amber edited, green new, red conflict (conflict wins the colour)
+      if (ring) thumb.append(el("div", { class: "ringtags" }, ring.flags.map((f) => el("span", { class: "ringtag ring-" + f }, f))));
+      grid.append(el("button", { class: "mapTile" + (m.map === S.scene.map ? " on" : "") + (ring ? " ring ring-" + ring.colour : ""), title: tip + (ring ? " (" + ring.flags.join(", ") + ")" : ""), onclick: () => pickMap(m) },
         thumb, el("div", { class: "cap" }, el("span", {}, m.map), m.combat ? el("span", { class: "badge2 combat" }, "combat") : null,
           m.catalogue ? el("span", { class: "badge2" }, "catalogue") : null, el("span", { class: "sub" }, m.class || "")),
-        m.name ? el("div", { class: "nm" }, m.name) : null));
+        label ? el("div", { class: "nm" + (guess ? " guess" : "") }, label + (guess ? " ?" : "")) : null));
     }
     const disc = S.allMaps.some((m) => m.disc);
     $("#mapNote").textContent = list.length + " of " + S.allMaps.length + " maps." + (disc ? " Click a map to see its scene flow." : "") +
+      (areas ? " Names come from tof-re docs/MAPS.md; a name ending in ? is a proposal not yet confirmed." : "") +
       (S.allMaps.some((m) => m.thumb) ? (disc ? " Pictures: each map's contact sheet from your disc, made by tof-re." : " Pictures: the map's contact sheet, last tile (tof-re assets/maps).")
         : " No pictures here: start the local server with --maps-dir (or --disc) to see them.");
   };
